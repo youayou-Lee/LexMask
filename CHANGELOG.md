@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-12-01（Issue#372 环节一）
+
+- **test：测试模块适用性大重构·环节一（基线与止血）——`test_settings_defaults` 与本地配置解耦，52 个逐字节继承测试完成定位**——重构后测试资产与实现系统性错位（72 个测试文件与参考实现逐字节相同，其中 52 个所测实现已变化）。本环节先立可信基线再动刀：
+  - **基线（本机，python 3.12.3 / pytest 9.0.3）**：`3699 collected → 1 failed / 3648 passed / 50 skipped / 132.69s`，唯一红为 `tests/test_agent_md_types.py::test_settings_defaults`——该测试硬断言 `MINERU_API_BASE_URL == http://127.0.0.1:16581`，而本机 `backend/.env` 指向局域网地址 ⇒ 本机必红、CI（无 `.env`）必绿，并阻塞其他分支的 pre-push 质量门。
+  - **修复**：改为断言 `Settings.model_fields[...].default`（声明默认值），与 `.env` / 环境变量彻底解耦；零产品代码改动。
+  - **52 个失效候选定位**：全部为「绿」、0 红，危险面在假绿。以「参考实现 vs 本仓逐字节比对 + `ast` 函数体源码哈希」判定：**19 个已确证**（测试源码直接引用函数体已变的函数）、**33 个待复核**、一致继承 12、静态无法映射 8。变异实证表明静态判据是**下界会漏报**（`test_api_keys.py` 未字面引用 `normalize_role`/`list_users`，变异后却转红）⇒ 33 个不得预判「留」，环节二逐个变异自证。
+  - **验证**：红性（局域网地址下 pre-fix `1 failed`）/ 绿性（修后 `4 passed`，任意地址与未设置环境变量均绿）/ 断言非掏空（声明默认值改错 → 转红，恢复 → 绿）/ 干净树（无 `.env`）`4 passed` / 全量 `0 failed`。
+  - **范围**：本 PR 只做环节一；环节二（删/改/留三分类执行）与环节三（12 个一致继承模块归属决策 + 对外用例数刷新）另开子 Issue。Issue 四个验收框本 PR 均不勾选。
 ## 2026-12-01（Issue#373）
 
 - **docs：对外口径统一——LICENSE 版权与商用联系更换为本项目，README 致谢措辞精确化，原作者身份残留清零**——① `LICENSE` 版权行改为 `李游（LexMask 墨隐）`；商用授权联系（第 4 节）改为维护者邮箱 `leeyouayou@gmail.com`；第 7 节补一句「源文件中的 `Copyright 2026 LexMask Contributors` 指本项目贡献者群体，版权持有人为李游（LexMask 墨隐）」（消除 LICENSE 与源文件头两种表述的歧义）。② `README.md` 致谢：原「参考了开源实现」不精确（参考对象为 source-available 项目）⇒ 改为「项目早期架构与技术思路参考了 …（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现」。③ 同族残留一并清理（Issue 正文三条之外）：`SECURITY.md` 漏洞联系人由原作者 GitHub 主页改为维护者主页 + 邮箱；`.github/CODEOWNERS` 五处 owner 改为 `@youayou-Lee`（原作者既无权限、也不应挂名 owner）；源码注释/测试注释/开发脚本里五处原作者署名改为角色化表述（`config.py`/`has_service.py`/两个后端测试/`scripts/dev.mjs`），其中 `dev.mjs` 的 LocateAnything 依赖默认路径由原作者家目录改为按当前 WSL 用户 `$HOME` 解析（原默认值在任何他人机器上都是死路径）。④ `SECURITY.md` 模型来源行 Hugging Face → ModelScope（与「模型权重一律 ModelScope」纪律对齐），并注明部分历史部署脚本仍保留 HF 镜像路径、另行清理（避免绝对化表述失真）。⑤ `docs/协同开发规范-gh使用与仓库纪律.md` 清理三行遗留空行（#2 身份统一提交留下的排版洞）。
