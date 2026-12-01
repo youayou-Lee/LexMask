@@ -2,7 +2,9 @@
 
 ## 2026-12-01（Issue#373）
 
-- **docs：对外口径统一——LICENSE 版权与商用联系更换为本项目，README 致谢措辞精确化，SECURITY/CODEOWNERS 原作者身份清零**——① `LICENSE` 版权行改为 `李游（LexMask 墨隐）`；商用授权联系（第 4 节）改为维护者邮箱 `leeyouayou@gmail.com`。② `README.md` 致谢：原「参考了开源实现」不精确（参考对象为 source-available 项目）⇒ 改为「项目早期架构与技术思路参考了 …（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现」。③ 同族残留一并清理（Issue 正文三条之外）：`SECURITY.md` 漏洞联系人由原作者 GitHub 主页改为维护者主页 + 邮箱；`.github/CODEOWNERS` 五处 owner 改为 `@youayou-Lee`（原作者既无权限、也不应挂名 owner）。④ `SECURITY.md` 模型来源行 Hugging Face → ModelScope，与「模型权重一律 ModelScope」纪律对齐。
+- **docs：对外口径统一——LICENSE 版权与商用联系更换为本项目，README 致谢措辞精确化，原作者身份残留清零**——① `LICENSE` 版权行改为 `李游（LexMask 墨隐）`；商用授权联系（第 4 节）改为维护者邮箱 `leeyouayou@gmail.com`；第 7 节补一句「源文件中的 `Copyright 2026 LexMask Contributors` 指本项目贡献者群体，版权持有人为李游（LexMask 墨隐）」（消除 LICENSE 与源文件头两种表述的歧义）。② `README.md` 致谢：原「参考了开源实现」不精确（参考对象为 source-available 项目）⇒ 改为「项目早期架构与技术思路参考了 …（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现」。③ 同族残留一并清理（Issue 正文三条之外）：`SECURITY.md` 漏洞联系人由原作者 GitHub 主页改为维护者主页 + 邮箱；`.github/CODEOWNERS` 五处 owner 改为 `@youayou-Lee`（原作者既无权限、也不应挂名 owner）；源码注释/测试注释/开发脚本里五处原作者署名改为角色化表述（`config.py`/`has_service.py`/两个后端测试/`scripts/dev.mjs`），其中 `dev.mjs` 的 LocateAnything 依赖默认路径由原作者家目录改为按当前 WSL 用户 `$HOME` 解析（原默认值在任何他人机器上都是死路径）。④ `SECURITY.md` 模型来源行 Hugging Face → ModelScope（与「模型权重一律 ModelScope」纪律对齐），并注明部分历史部署脚本仍保留 HF 镜像路径、另行清理（避免绝对化表述失真）。⑤ `docs/协同开发规范-gh使用与仓库纪律.md` 清理三行遗留空行（#2 身份统一提交留下的排版洞）。
+  - **类别**：文档为主，含 4 处注释与 1 处开发脚本默认路径（均不影响识别产出与评测口径，无行为差异；`dev.mjs` 仅改默认值，可用 `LOCATE_ANYTHING_DEPS` 覆盖）。
+  - **门⑥ 冷审处置（With fixes → 全闭环）**：Important-1 五处原作者署名残留（含 `dev.mjs` 死路径默认值）⇒ 逐条角色化/`$HOME` 解析；Important-2 治理文档三行空行 ⇒ 删除；Important-3 `SECURITY.md`「仅从官方渠道」绝对化 ⇒ 补历史脚本例外说明；Minor-4 LICENSE 与源文件头两种版权表述 ⇒ 第 7 节加一句对账；Minor-5/6（CHANGELOG 行长、版权年份）按文件既有风格保留，年份 2026 为有意选择。
   - **范围边界**：第三方组件（LocateAnything-3B 权重、PyMuPDF AGPL）授权清理不在本 Issue，另行推进。
 
 ## 2026-11-18（Issue#351 P2）
