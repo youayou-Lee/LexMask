@@ -320,6 +320,17 @@ class Settings(BaseSettings):
     MINERU_TASK_TIMEOUT: float = 7200.0
     # 喂Agent模式 NER 分块字符数（防止超长文本截断重试风暴，Issue#41 教训）
     AGENT_MD_CHUNK_CHARS: int = 6000
+    # ---- Issue#375 供料模式脱敏引擎（skill = 服务端 agent 运行时 / local = 旧 NER 链）----
+    # 默认 skill；local 仅运维/对照/救火用，**不设用户面切换入口**（Issue 正文 §7-1）。
+    # 运行时覆盖：data/agent_md_engine.json（super_admin 面写入，见 app/core/agent_md_runtime.py）。
+    AGENT_MD_ENGINE: str = "skill"
+    # agent 进程命令（JSON 数组或 shell 词法字符串）；**空 = 未配置 → 显式失败 fail-closed**，
+    # 绝不回落 local（Issue 正文 §4）。测试/开发用假 agent 脚本注入。
+    AGENT_MD_AGENT_CMD: str = ""
+    # run 目录根（空 = DATA_DIR/agent_runs）；用户面过程事件也落这里（与 page_event_log 诊断面分离）。
+    AGENT_MD_RUN_DIR: str = ""
+    # agent 进程整体超时（秒）；0 = 用 skill_engine 的 base(1800s) + 每页增量(120s/页)。
+    AGENT_MD_AGENT_TIMEOUT: float = 0.0
     # VL 推理常 >120s（大图 CPU/显卡繁忙时）；可用环境变量 OCR_TIMEOUT 覆盖
     OCR_TIMEOUT: float = 360.0
     # PaddleOCR-VL generation budget. Long scanned contract pages can exceed

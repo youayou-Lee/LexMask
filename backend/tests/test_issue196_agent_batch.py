@@ -45,11 +45,18 @@ def _store(tmp_path: Path) -> JobStore:
 @pytest.fixture(autouse=True)
 def _sandbox_dirs(tmp_path, monkeypatch):
     """FileParser 路径白名单与导出 OUTPUT_DIR 校验都钉在 settings 目录上，
-    测试夹具文件在 tmp_path，须把两个目录指过去（否则「路径不在允许的目录中」）。"""
+    测试夹具文件在 tmp_path，须把两个目录指过去（否则「路径不在允许的目录中」）。
+
+    Issue#375：本文件测的是 **local 引擎**（旧 NER 链）行为，默认引擎已切
+    ``skill``，故显式钉 ``AGENT_MD_ENGINE=local``——flag 双分支的 skill 侧
+    由 ``tests/test_agent_runtime.py`` 覆盖。
+    """
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
     monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "AGENT_MD_ENGINE", "local", raising=False)
+    monkeypatch.setenv("AGENT_MD_ENGINE", "local")
 
 
 def _fake_file_store(tmp_path: Path, monkeypatch) -> FileStoreDB:

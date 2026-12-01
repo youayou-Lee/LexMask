@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-01（Issue#375）
+
+- **feat：agent 运行时调度器 + 过程事件契约 + 供料引擎 flag 双分支（#375 子任务 2）**——① 新增 `backend/app/services/agent_runtime/`：`scheduler.py`（`AgentRuntime.submit(run_dir, spec) → task_id` / `get_result(task_id) → {status, ledger, outputs, events, error}` / `wait()`，MVP 进程内起 agent 进程，接口按未来独立服务形状设计；agent 未配置 = `AGENT_NOT_CONFIGURED` 显式失败，非零退出 = `AGENT_EXIT_<n>`，超时 = `AGENT_TIMEOUT`，全部 fail-closed 不回落 local）、`events.py`（§6.1 过程事件契约：stage 枚举 `parse/ledger/apply/package`；白名单 8 字段位 = stage/页数/账本条数/替换处数/存疑值数/轮次/耗时/机读码，未声明字段 **整事件拒写** + 计数；机读码夹身份证/手机号/长数字命中即拒写；`RunEventStore` 用户面存储 `DATA_DIR/agent_runs/<task_id>/events.jsonl`，与 `page_event_log` 诊断面两套目录两套 schema 解耦）、`skill_engine.py`（①③④ 编排：库化 `parse_file` → agent 进程 → 库化 `apply_ledger` → 草稿 `{structured_md, mapping(账本派生), ledger 审计区, run_summary, segs: []}`）；② `AGENT_MD_ENGINE=skill|local` 新增 env（默认 `skill`）+ 运行时 API `GET/PUT/DELETE /api/v1/agent-md-engine`（super_admin only，**不设用户面切换入口**，§7-1），运行时覆盖落 `DATA_DIR/agent_md_engine.json`，对齐 `ner_backend` 模式；③ `task_queue_pipelines._run_agent_md` 加 flag 分支：`skill` 走新路径，`local` 旧链字节级不动；④ 超时随页数伸缩（base+每页增量）。测试新增 `backend/tests/test_agent_runtime.py`（24 例）：调度器生命周期/失败/超时/未配置、事件白名单（quote/note/location/suspect_png/stdout 注入必拒）、零原文正则、run_events 与 page_event_log 解耦、flag 三通道解析、双分支（local 原链被调用 / skill 假 agent 全链 + 草稿形态钉住）、未配置 agent 显式失败、API 角色门。
+- **feat：脱敏 skill 三件套入库并库化（#375 子任务 1）**——新增 `backend/app/services/redact_skill/`：`parse.py`（MinerU 解析，库化 `parse_file()`）、`ledger.py`（账本改文，库化 `apply_ledger()`，fail-closed 12 项校验逐条保留）、`review_pack.py`（逐页复核包，库化 `build_review_pack()`），三者均保留 `python3 -m` CLI 与原 exit code 语义（0/2/3）；`docs/` 收录《脱敏规范》《账本格式契约》（判例库/领域档案中的真实人名、案号、车牌原值已中性化，判定条文未动）。测试迁至 `backend/tests/test_redact_skill.py`（52 例，合成 PII、无网络、无固定路径），覆盖 12 项 fail-closed 校验与三个模块的库化入口/CLI 双路径。判定逻辑与 fail-closed 行为零改动。
+
 ## 2026-12-01（Issue#372 环节一）
 
 - **test：测试模块适用性大重构·环节一（基线与止血）——`test_settings_defaults` 与本地配置解耦，52 个逐字节继承测试完成定位**——重构后测试资产与实现系统性错位（72 个测试文件与参考实现逐字节相同，其中 52 个所测实现已变化）。本环节先立可信基线再动刀：
@@ -8,6 +13,7 @@
   - **52 个失效候选定位**：全部为「绿」、0 红，危险面在假绿。以「参考实现 vs 本仓逐字节比对 + `ast` 函数体源码哈希」判定：**19 个已确证**（测试源码直接引用函数体已变的函数）、**33 个待复核**、一致继承 12、静态无法映射 8。变异实证表明静态判据是**下界会漏报**（`test_api_keys.py` 未字面引用 `normalize_role`/`list_users`，变异后却转红）⇒ 33 个不得预判「留」，环节二逐个变异自证。
   - **验证**：红性（局域网地址下 pre-fix `1 failed`）/ 绿性（修后 `4 passed`，任意地址与未设置环境变量均绿）/ 断言非掏空（声明默认值改错 → 转红，恢复 → 绿）/ 干净树（无 `.env`）`4 passed` / 全量 `0 failed`。
   - **范围**：本 PR 只做环节一；环节二（删/改/留三分类执行）与环节三（12 个一致继承模块归属决策 + 对外用例数刷新）另开子 Issue。Issue 四个验收框本 PR 均不勾选。
+
 ## 2026-12-01（Issue#373）
 
 - **docs：对外口径统一——LICENSE 版权与商用联系更换为本项目，README 致谢措辞精确化，原作者身份残留清零**——① `LICENSE` 版权行改为 `李游（LexMask 墨隐）`；商用授权联系（第 4 节）改为维护者邮箱 `leeyouayou@gmail.com`；第 7 节补一句「源文件中的 `Copyright 2026 LexMask Contributors` 指本项目贡献者群体，版权持有人为李游（LexMask 墨隐）」（消除 LICENSE 与源文件头两种表述的歧义）。② `README.md` 致谢：原「参考了开源实现」不精确（参考对象为 source-available 项目）⇒ 改为「项目早期架构与技术思路参考了 …（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现」。③ 同族残留一并清理（Issue 正文三条之外）：`SECURITY.md` 漏洞联系人由原作者 GitHub 主页改为维护者主页 + 邮箱；`.github/CODEOWNERS` 五处 owner 改为 `@youayou-Lee`（原作者既无权限、也不应挂名 owner）；源码注释/测试注释/开发脚本里五处原作者署名改为角色化表述（`config.py`/`has_service.py`/两个后端测试/`scripts/dev.mjs`），其中 `dev.mjs` 的 LocateAnything 依赖默认路径由原作者家目录改为按当前 WSL 用户 `$HOME` 解析（原默认值在任何他人机器上都是死路径）。④ `SECURITY.md` 模型来源行 Hugging Face → ModelScope（与「模型权重一律 ModelScope」纪律对齐），并注明部分历史部署脚本仍保留 HF 镜像路径、另行清理（避免绝对化表述失真）。⑤ `docs/协同开发规范-gh使用与仓库纪律.md` 清理三行遗留空行（#2 身份统一提交留下的排版洞）。
