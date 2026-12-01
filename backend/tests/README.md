@@ -57,5 +57,32 @@ kebab-case 的 test_issue*: 0
 - 与参考实现逐字节相同的测试文件：72（环节一基线）→ **71**（#373 将 `test_vision_quality_filters.py` 注释里的原作者名清零，该文件不再逐字节相同；非版权头变更）。
 - 其中所测实现已变化者（失效候选）：52 → **53**（补录 `test_batch_export_task.py`——环节一导入解析漏掉 `from app.services import export_service` 的子模块）。
 - 环节二结论：**53 条全部判「留」**（0 删 / 0 改），逐条证据见 Issue #377 评论「v4f 定稿」；机器产物归档在私有仓 `docs/acceptance/issue377-v4f-evidence/`。
-- 一致继承（实现原样）12 条、静态无法映射 8 条的归属决策见 #378（其中 `test_batch_export_task.py` 已移出一致继承集）。
+- 一致继承模块归属决策见下「一致继承模块归属（#378）」。
+- 静态无法映射（无 `app.*` 导入）的 8 个文件 = 支持模块与夹具，见第三节「支持模块」行，不纳入继承归属。
+
+### 一致继承模块归属（#378）
+
+「一致继承」= 测试文件与参考实现逐字节相同，且其 import 的 `app.*` 实现亦逐字节相同。环节一原记 12 条，其中 `test_batch_export_task.py` 已因实现演进移出（归环节二「留」），**当前 11 条**：
+
+| 模块 | 归属决策 | 理由 / 触发条件 |
+|---|---|---|
+| `test_dicom_core.py` | **保留继承** | 实现原样；DICOM 为稳定领域，无重构计划 |
+| `test_dicom_end_to_end_redaction.py` | **保留继承** | 同上 |
+| `test_dicom_pixel_redaction.py` | **保留继承** | 同上 |
+| `test_ocr_column_split.py` | **保留继承** | 实现原样；OCR 列拆分逻辑稳定 |
+| `test_ocr_artifact_selfcalibrated.py` | **保留继承** | 同上 |
+| `test_gpu_memory_filter.py` | **保留继承** | 实现原样 |
+| `test_model_config_service.py` | **保留继承** | 实现原样 |
+| `test_structured_db_host_allowlist.py` | **保留继承** | 实现原样 |
+| `test_visual_query_field.py` | **保留继承** | 实现原样 |
+| `test_bottom_edge_date_recall.py` | **保留继承** | 实现原样 |
+| `test_checklist_grounding_query_line.py` | **保留继承** | 实现原样 |
+
+**统一触发条件**：上述任一实现文件未来被重构（sha 变化），该模块立即按环节二流程重跑变异自证，不再适用「保留继承」。
+
+### 测试口径与环境差异（#378）
+
+- **收集数**：`pytest --collect-only` 以当前 preview 为准（`a39851e` 时 3775 = 3725 passed + 50 skipped；#375 合入后）。
+- **skip 差异来源**：`.env` 有无、私有 testdata 是否挂载、MySQL/PostgreSQL/DCMTK/真实 DICOM 语料是否就绪、Python 3.10 专属门。CI 无 `.env`、无私有 testdata ⇒ skip 集合与本地不同，属预期。
+- **对外引用**：一律写「以 `pytest --collect-only` 为准」，不写死历史数字（如「582 条」）。
 - 自建数量以第三节脚本为准（315 − 4 支持 − 71 继承 = 240），不引用历史「217」口径。
