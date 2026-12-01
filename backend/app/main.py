@@ -1,5 +1,5 @@
 """
-匿名化数据基础设施 - FastAPI 应用入口
+脱敏数据基础设施 - FastAPI 应用入口
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from app.api import (
 from app.api import agent_md as agent_md_api
 from app.api import audit as audit_api
 from app.api import auth as auth_api
+from app.api import docs as docs_api
 from app.api import (
     license as license_api,
 )
@@ -365,7 +366,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="匿名化数据基础设施，支持 Word/PDF/图片等多格式文档的敏感信息自动识别与匿名化处理，基于 GB/T 37964-2019 国家标准",
+    description="脱敏数据基础设施，支持 Word/PDF/图片等多格式文档的敏感信息自动识别与脱敏处理，基于 GB/T 37964-2019 国家标准",
     docs_url="/docs" if settings.DEBUG else None,
     redoc_url="/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
@@ -522,6 +523,7 @@ app.include_router(structured.router, prefix=settings.API_PREFIX, tags=["structu
 app.include_router(dicom.router, prefix=settings.API_PREFIX, tags=["DICOM"], dependencies=[Depends(require_auth)])
 app.include_router(safety_api.router, prefix=settings.API_PREFIX, tags=["数据安全"], dependencies=[Depends(require_auth)])
 app.include_router(agent_md_api.router, prefix=settings.API_PREFIX, tags=["喂Agent"], dependencies=[Depends(require_auth)])
+app.include_router(docs_api.router, prefix=settings.API_PREFIX, tags=["文档中心"], dependencies=[Depends(require_auth)])
 
 logger.info("presets API: GET/POST %s/presets (若前端仍 404，请重启本进程以加载最新路由", settings.API_PREFIX)
 
