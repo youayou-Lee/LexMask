@@ -40,22 +40,22 @@ print("kebab-case 的 test_issue*:",
 PY
 ```
 
-当前输出（preview `a2927ed`）：
+当前输出（preview `a39851e`；#375 合入后 +2 个测试文件）：
 
 ```
-313 {'test_<module>': 200, 'test_issue<N>_<topic>': 109, 'support/other': 4}
+315 {'test_<module>': 202, 'test_issue<N>_<topic>': 109, 'support/other': 4}
 非 test_ 前缀: ['conftest.py', 'dicom_test_support.py', 'evalng_bootstrap.py', 'process_pool_guard.py']
 kebab-case 的 test_issue*: 0
 ```
 
 判定：
-- 313 = 200 + 109 + 4；非 `test_` 前缀恰为 4 个支持模块 ⇒ 前缀口径一致；
+- 315 = 202 + 109 + 4；非 `test_` 前缀恰为 4 个支持模块 ⇒ 前缀口径一致；
 - kebab-case 计数为 0 ⇒ 与「新增文件从本说明起适用、现存不追溯」一致（非违规）。
 
 ## 四、继承测试的归属
 
 - 与参考实现逐字节相同的测试文件：72（环节一基线）→ **71**（#373 将 `test_vision_quality_filters.py` 注释里的原作者名清零，该文件不再逐字节相同；非版权头变更）。
 - 其中所测实现已变化者（失效候选）：52 → **53**（补录 `test_batch_export_task.py`——环节一导入解析漏掉 `from app.services import export_service` 的子模块）。
-- 环节二结论：**53 条全部判「留」**（0 删 / 0 改），逐条证据见 Issue #377 评论「验收 FAIL 处置（v3 harness 全量重跑）」。
+- 环节二结论：**53 条全部判「留」**（0 删 / 0 改），逐条证据见 Issue #377 评论「v4f 定稿」；机器产物归档在私有仓 `docs/acceptance/issue377-v4f-evidence/`。
 - 一致继承（实现原样）12 条、静态无法映射 8 条的归属决策见 #378（其中 `test_batch_export_task.py` 已移出一致继承集）。
-- 自建数量以第三节脚本为准（313 − 4 支持 − 71 继承 = 238），不引用历史「217」口径。
+- 自建数量以第三节脚本为准（315 − 4 支持 − 71 继承 = 240），不引用历史「217」口径。
