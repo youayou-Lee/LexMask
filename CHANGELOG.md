@@ -9,7 +9,7 @@
 
 - **test：测试模块适用性大重构·环节二（三分类执行）——51 个失效候选全部判「留」，新增测试分层与命名说明**——对环节一筛出的失效候选逐个做「版权头归一 + 两级变异」自证：
   - **判据方向显式纠正**：Issue 正文 ④⑤「转红⇒改」写反，本 PR 取「值变异转红⇒断言有效⇒留；仍绿⇒空洞⇒改」，理由与 worked example 见 #377 评论「验收方案 v2」第〇节。
-  - **结果**：**删 0 / 改 0 / 留 53**（v3 harness 全量重跑，卫生 0 违规）。45 条经 `raise BaseException` 可达性 + 值变异有效性验证；6 条无已变函数体（2 条纯版权头、4 条模块级变更经模块常量变异转红）；2 处模块级变更（`entity_schemas` 的 Literal 扩枚举、`visual_feature_categories` 的排除集清空）经人工核对确认测试不触及 ⇒ 留。
+  - **结果**：**删 0 / 改 0 / 留 53**（v4 harness 全量重跑：cwd=backend、变异前基线断言绿、区分导入期红；卫生 0 违规。v3 因 cwd 错误全假红已作废）。45 条经 `raise BaseException` 可达性 + 值变异有效性验证；6 条无已变函数体（2 条纯版权头、4 条模块级变更经模块常量变异转红）；2 处模块级变更（`entity_schemas` 的 Literal 扩枚举、`visual_feature_categories` 的排除集清空）经人工核对确认测试不触及 ⇒ 留。
   - **域修正**：#373 将 `test_vision_quality_filters.py` 注释里的原作者名清零后，逐字节继承 72 → **71**、失效候选 52 → **53**（补录 `test_batch_export_task.py`：环节一导入解析漏掉 `from app.services import export_service` 的子模块；该文件已移出「一致继承 12」）。
   - **新增** `backend/tests/README.md`：后端测试组织轴四层（单元 / 契约 / 外部依赖集成 / 支持模块，与 WORKFLOW §3 的 L1/L2/L3 非同一编号，已给映射）、命名规范（`test_<module>.py` / `test_issue<N>_<topic>.py`，kebab-case 仅约束新增文件、现存 94 个 snake_case 不追溯）、可复跑一致性检查（313 = 200 + 109 + 4，非 `test_` 前缀恰为 4 个支持模块；kebab-case 计数 0 与「不追溯」一致）。
   - **门⑥ 冷审处置（APPROVE WITH FIXES → 全闭环）**：Important-A 变异 harness 收尾未回滚（8 个产品文件带未提交改动、含 `ocr_has_vision_service.py` 一处活变异）⇒ 已 `git checkout -- backend/app/` 清场并复验 `grep MUT377` = 0；Important-B/C README 的 L2 编号冲突与 kebab-case 规则 ⇒ 改为组织轴并加映射、kebab-case 显式「不追溯」；Minor D–J 同批修（命名描述、dicom 集成层收窄、自建数改 238、条件 skip 清单、层级互斥性说明、补第 52 条记录、文件末换行）。
