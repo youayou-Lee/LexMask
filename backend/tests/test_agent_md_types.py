@@ -1,12 +1,15 @@
 """Issue#75 agent_md 类型契约与配置项。"""
-from app.core.config import settings
+from app.core.config import Settings
 from app.services.agent_md_types import AgentMdTask, MappingItem, Seg, TaskState
 
 
 def test_settings_defaults():
-    assert settings.MINERU_API_BASE_URL == "http://127.0.0.1:16581"
-    assert settings.MINERU_TASK_TIMEOUT == 7200.0
-    assert settings.AGENT_MD_CHUNK_CHARS == 6000
+    # 断言「声明默认值」而非运行时实例值：settings 会加载 backend/.env 与环境变量，
+    # 断言实例值会让本测试随本机配置漂移（Issue#372 环节一）。
+    fields = Settings.model_fields
+    assert fields["MINERU_API_BASE_URL"].default == "http://127.0.0.1:16581"
+    assert fields["MINERU_TASK_TIMEOUT"].default == 7200.0
+    assert fields["AGENT_MD_CHUNK_CHARS"].default == 6000
 
 
 def test_task_initial_state():
