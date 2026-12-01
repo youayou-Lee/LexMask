@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-01（Issue#378 环节三）
+
+- **docs：测试资产归属与口径收口——11 个一致继承模块逐一决策「保留继承」+ 用例数口径与环境差异写死**——① `backend/tests/README.md` 新增「一致继承模块归属（#378）」表：11 条（`test_dicom_core` / `test_dicom_end_to_end_redaction` / `test_dicom_pixel_redaction` / `test_ocr_column_split` / `test_ocr_artifact_selfcalibrated` / `test_gpu_memory_filter` / `test_model_config_service` / `test_structured_db_host_allowlist` / `test_visual_query_field` / `test_bottom_edge_date_recall` / `test_checklist_grounding_query_line`）全部**保留继承**，附统一触发条件（实现 sha 变化即按环节二重跑变异自证）；`test_batch_export_task.py` 已移出一致继承集（归 #377 留）。② 新增「测试口径与环境差异」：收集数一律以 `--collect-only` 为准，skip 差异来源（`.env`/私有 testdata/外部 DB/DCMTK/DICOM 语料/3.10 门）写死，禁止对外引用历史数字。③ 零产品代码改动。
+
 ## 2026-12-01（Issue#375）
 
 - **fix：run 2 验收条件收尾——基准 keep 行锁死 + 「为什么没打」note 渲染 + commit 审计补 ledger_revisions + 供料 item 结果页一键还原（#375）**——① **基准 keep 行「恢复自动」入口锁死**（验收条件 A）：基准 keep 条目（excluded 且 replacement=null）无替换值可恢复，切回打码会发 keep 决策撞 commit 显式 ValueError——`isBaselineKeep` 判据锁死 checkbox（纯函数单测 3 例），防止律师走死路；账本修订 UI（§3 改判完整形态）留后续 run。② **「为什么没打」note 渲染**（§3 审阅增强）：映射表 v2 的 note 字段在审阅表原文列下折叠为一行小字（hover 全文），keep/排除项理由可见；DTO 补 action/page/note 可选字段（旧草稿缺键中性缺省）。③ **commit 审计摘要补 ledger_revisions 条数**（验收条件 C）：单件 confirm 与一键确认同口径落 `agent_md_commit_meta.ledger_revisions`（+1 例测试钉死）。④ **供料 item 结果页一键还原**（§3 产品内入口）：`GET /jobs/{id}/items/{id}/restore` 端点（run 2 已落）+ 前端 `restoreJobItem` + 任务详情文件明细行「还原原文」按钮（agent_batch 完成件），还原结果直接下载 restored.md，错误人话显示；i18n zh/en 同键。后端定向 22 例绿 / 前端 keep-lock 3 例绿 / tsc 零错。
