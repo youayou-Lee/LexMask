@@ -9,6 +9,7 @@ import {
   deleteJob,
   getJob,
   requeueFailed,
+  restoreJobItem,
   submitJob,
   type JobDetail,
 } from '@/services/jobsApi';
@@ -32,6 +33,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { InteractionLockOverlay } from '@/components/InteractionLockOverlay';
 import { JobStatusBadge, RedactionStateBadge } from './components/jobs-status-badge';
+import { AgentRunTimeline } from './components/agent-run-timeline';
 
 type ActionMessage = {
   text: string;
@@ -101,6 +103,9 @@ export function JobDetailPage() {
   const [requeueLoading, setRequeueLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  // Issue#375 §3 产品内一键还原：供料 item 还原原文（服务端直取映射表+成品 md）。
+  const [restoringItemId, setRestoringItemId] = useState<string | null>(null);
+  const [restoreItemErr, setRestoreItemErr] = useState<string | null>(null);
   const isFetchingRef = useRef(false);
   const detailRequestSeqRef = useRef(0);
   const dataRef = useRef<JobDetail | null>(null);
@@ -239,6 +244,28 @@ export function JobDetailPage() {
       setActionMsg({ text: localizeErrorMessage(e, 'jobDetail.requeueFailed'), tone: 'err' });
     } finally {
       setRequeueLoading(false);
+    }
+  };
+
+  // Issue#375 §3 产品内一键还原：还原结果直接下载 restored.md（引擎分支承诺由后端 engine 位驱动）。
+  const onRestoreItem = async (itemId: string) => {
+    if (!jobId || restoringItemId) return;
+    setRestoringItemId(itemId);
+    setRestoreItemErr(null);
+    try {
+      const r = await restoreJobItem(jobId, itemId);
+      const url = URL.createObjectURL(
+        new Blob([r.restored_md], { type: 'text/markdown;charset=utf-8' }),
+      );
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'restored.md';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setRestoreItemErr(localizeErrorMessage(e, 'jobDetail.restoreFailed'));
+    } finally {
+      setRestoringItemId(null);
     }
   };
 
@@ -428,6 +455,18 @@ export function JobDetailPage() {
           />
         )}
 
+        {/* Issue#375 §6.2：供料任务的 AI 判读过程时间线（盯进度 + 回放复盘/合规审计两用）。
+            active = 任务仍在跑（非终态）；翻终态组件自动收尾定帧一次（回放）。 */}
+        {j.job_type === 'agent_batch' &&
+          items.map((it) => (
+            <AgentRunTimeline
+              key={`run-${it.id}`}
+              jobId={jobId}
+              itemId={it.id}
+              active={!['completed', 'failed', 'cancelled'].includes(j.status)}
+            />
+          ))}
+
         <Card>
           <CardHeader className="pb-2">
             <h3 className="text-sm font-semibold">{t('jobDetail.fileDetail')}</h3>
@@ -477,12 +516,34 @@ export function JobDetailPage() {
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             <RedactionStateBadge state={rs} />
+                            {/* Issue#375 §3：供料 item 一键还原原文（产品内入口，免上传）。 */}
+                            {j.job_type === 'agent_batch' && it.status === 'completed' && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="ml-2 h-6 px-2 text-2xs"
+                                disabled={restoringItemId !== null}
+                                onClick={() => void onRestoreItem(it.id)}
+                                data-testid={`job-item-restore-${it.id}`}
+                              >
+                                {t('jobDetail.restoreOriginal')}
+                              </Button>
+                            )}
                             {it.error_message && (
                               <span
                                 className="ml-2 inline-block max-w-36 truncate align-middle text-[var(--error-foreground)] text-2xs"
                                 title={it.error_message}
                               >
                                 {it.error_message}
+                              </span>
+                            )}
+                            {restoreItemErr && (
+                              <span
+                                className="ml-2 inline-block max-w-36 truncate align-middle text-[var(--error-foreground)] text-2xs"
+                                title={restoreItemErr}
+                                data-testid="job-item-restore-error"
+                              >
+                                {restoreItemErr}
                               </span>
                             )}
                           </td>

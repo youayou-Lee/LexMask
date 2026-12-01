@@ -662,6 +662,113 @@ export function getAgentMdMapping(jobId: string, itemId: string): Promise<{ item
   );
 }
 
+/** GET /jobs/{id}/items/{id}/agent-md/run-events 的单条过程事件（后端白名单 8 字段位）。 */
+export type AgentRunEvent = {
+  ts?: string;
+  task_id?: string;
+  event: string;
+  stage?: string;
+  pages?: number;
+  entries?: number;
+  replacements?: number;
+  suspects?: number;
+  round?: number;
+  ms?: number;
+  code?: string;
+};
+
+/** run-events 响应的固定摘要（「账本 N 条 · 自检 N 轮 · 复核包已生成」数据源）。 */
+export type AgentRunSummary = {
+  pages: number | null;
+  entries: number | null;
+  replacements: number | null;
+  rounds: number | null;
+  review_pack: boolean;
+  failed_code: string | null;
+};
+
+export type AgentRunEventsResponse = {
+  task_id: string;
+  engine: string | null;
+  dropped: number;
+  events: AgentRunEvent[];
+  summary: AgentRunSummary;
+};
+
+function asInt(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** 防御性归一：只放行白名单形状的事件行（多余键就地剥掉，不进时间线状态）。 */
+function normalizeRunEventsResponse(raw: unknown): AgentRunEventsResponse {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const eventsRaw = Array.isArray(r.events) ? r.events : [];
+  const events: AgentRunEvent[] = [];
+  for (const e of eventsRaw) {
+    if (typeof e !== 'object' || e === null) continue;
+    const rec = e as Record<string, unknown>;
+    if (typeof rec.event !== 'string') continue;
+    events.push({
+      ts: typeof rec.ts === 'string' ? rec.ts : undefined,
+      task_id: typeof rec.task_id === 'string' ? rec.task_id : undefined,
+      event: rec.event,
+      stage: typeof rec.stage === 'string' ? rec.stage : undefined,
+      pages: asInt(rec.pages) ?? undefined,
+      entries: asInt(rec.entries) ?? undefined,
+      replacements: asInt(rec.replacements) ?? undefined,
+      suspects: asInt(rec.suspects) ?? undefined,
+      round: asInt(rec.round) ?? undefined,
+      ms: asInt(rec.ms) ?? undefined,
+      code: typeof rec.code === 'string' ? rec.code : undefined,
+    });
+  }
+  const s = (typeof r.summary === 'object' && r.summary !== null ? r.summary : {}) as Record<string, unknown>;
+  return {
+    task_id: typeof r.task_id === 'string' ? r.task_id : '',
+    engine: typeof r.engine === 'string' && r.engine ? r.engine : null,
+    dropped: asInt(r.dropped) ?? 0,
+    events,
+    summary: {
+      pages: asInt(s.pages),
+      entries: asInt(s.entries),
+      replacements: asInt(s.replacements),
+      rounds: asInt(s.rounds),
+      review_pack: s.review_pack === true,
+      failed_code: typeof s.failed_code === 'string' && s.failed_code ? s.failed_code : null,
+    },
+  };
+}
+
+/**
+ * 供料 item 的 AI 判读过程事件流（Issue#375 §6.2 任务详情时间线数据源）。
+ * 只读白名单事件（读侧已再校验）；未开跑 = 200 空流（轮询常态）。
+ */
+export function getAgentMdRunEvents(jobId: string, itemId: string): Promise<AgentRunEventsResponse> {
+  return get<unknown>(
+    `/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/agent-md/run-events`,
+  ).then(normalizeRunEventsResponse);
+}
+
+/** GET /jobs/{id}/items/{id}/restore 返回体（Issue#375 §3 产品内一键还原）。 */
+export interface JobItemRestoreResultDto {
+  restored_md: string;
+  restored_count: number;
+  engine: string;
+  ambiguous?: string[];
+  unknown?: string[];
+}
+
+/**
+ * 供料 item 一键还原（Issue#375 §3 还原双入口之产品内入口）：服务端直取该 item
+ * file 记录的映射表 + 成品 md 完成还原，免上传。skill 引擎映射表 v2 严格校验
+ * （坏映射表 422 人话）；未出稿 409 / 产物缺失 404，与 agent-md 端点同契约。
+ */
+export function restoreJobItem(jobId: string, itemId: string): Promise<JobItemRestoreResultDto> {
+  return get<JobItemRestoreResultDto>(
+    `/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/restore`,
+  );
+}
+
 export function putItemReviewDraft(
   jobId: string,
   itemId: string,

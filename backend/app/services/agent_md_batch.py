@@ -254,12 +254,32 @@ def deserialize_draft(draft: dict[str, Any]) -> tuple[list[Seg], list[Entity], l
 # 确认渲染（commit 环节；CPU 毫秒级，同步执行）
 # ---------------------------------------------------------------------------
 
-def commit_agent_md_item(file_info: dict[str, Any], decisions: list[dict] | None) -> dict[str, Any]:
+def commit_agent_md_item(
+    file_info: dict[str, Any],
+    decisions: list[dict] | None,
+    *,
+    ledger_revisions: list[dict] | None = None,
+) -> dict[str, Any]:
     """应用映射决策 → 渲染三产物落盘 → 返回 file_store 登记补丁。
 
+    Issue#375：**按草稿形状分流**——skill 引擎草稿（带 ``ledger`` 审计区）走
+    ``commit_skill_ledger_item``（改判=修订账本 → 重跑库化 apply_ledger，映射表
+    v2 落盘）；local 旧链草稿走下方既有渲染路径（字节级不动）。分流判据是草稿
+    本身而非 ``AGENT_MD_ENGINE`` flag——flag 只决定识别段，不改变既有草稿归属。
+
     草稿缺失（识别段被跳过/库行被清）抛 ValueError，由调用方把 item 打回
-    AWAITING_REVIEW 并带错误信息；decisions 为空/None = 全部按默认占位符替换。
+    AWAITING_REVIEW 并带错误信息；decisions 为空/None = 全部按默认占位符替换
+    （skill 路径 = 全按基准账本替换）。
     """
+    draft = load_draft(file_info)
+    if draft is None:
+        raise ValueError("agent_md draft missing: re-run recognition first")
+
+    from app.services.agent_runtime.skill_engine import commit_skill_ledger_item, is_skill_draft
+
+    if is_skill_draft(draft):
+        return commit_skill_ledger_item(file_info, decisions, ledger_revisions)
+
     from app.services.agent_md_pipeline_service import _friendly_stem
     from app.services.agent_md_replace import (
         apply_decisions,
@@ -267,10 +287,6 @@ def commit_agent_md_item(file_info: dict[str, Any], decisions: list[dict] | None
         render_outputs_on_structure,
         verify_structure_integrity,
     )
-
-    draft = load_draft(file_info)
-    if draft is None:
-        raise ValueError("agent_md draft missing: re-run recognition first")
 
     segs, entities, mapping = deserialize_draft(draft)
     apply_decisions(mapping, list(decisions or []))

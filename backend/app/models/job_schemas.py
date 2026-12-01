@@ -879,6 +879,10 @@ class ReviewDraftBody(BaseModel):
     # Issue#196 供料批量：映射表决策（[{id, action: keep|exclude|custom, replacement?}]）。
     # 供料 item 的审阅对象是映射表而非实体勾选；普通批量该键恒缺省，行为不变。
     agent_md_decisions: list[dict[str, Any]] | None = None
+    # Issue#375 改判=修订账本：[{id, action: mask|pseudonym|keep, replacement, note?}]。
+    # save_review_draft 原样落库（存账本修订）；commit 按草稿基准账本+修订重跑库化
+    # apply_ledger（秒级零模型调用）。skill 草稿可用；普通批量/local 草稿恒缺省。
+    agent_md_ledger_revisions: list[dict[str, Any]] | None = None
 
 
 class ReviewCommitBody(ReviewDraftBody):

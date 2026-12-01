@@ -831,6 +831,30 @@ async def get_item_agent_md_mapping(
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@router.get("/{job_id}/items/{item_id}/agent-md/run-events")
+async def get_item_agent_md_run_events(
+    job_id: str,
+    item_id: str,
+    store: JobStore = Depends(get_job_store),
+    owner_id: str = Depends(require_auth),
+) -> dict[str, Any]:
+    """供料 item 的 AI 判读过程事件流（Issue#375 §6.2 任务详情时间线数据源）。
+
+    只读、白名单事件（读侧重跑 ``validate_event``，越权/篡改记录整条剥掉并计
+    ``dropped``）；继承任务级鉴权：job 归属（owner）+ item 归属（跨 job 挂靠
+    一律 404）。识别尚未产生事件（local 草稿/未开跑）= 200 空流——轮询常态。
+    """
+    try:
+        _jms.assert_job_owner(store.get_job(job_id), owner_id)
+        return _jms.get_agent_md_run_events(store, job_id, item_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.put("/{job_id}/items/{item_id}/review-draft", response_model=ReviewDraftResponse)
 async def put_item_review_draft(
     job_id: str,
@@ -879,6 +903,62 @@ async def reject_item_review(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/{job_id}/items/{item_id}/restore")
+async def restore_job_item(
+    job_id: str,
+    item_id: str,
+    store: JobStore = Depends(get_job_store),
+    owner_id: str = Depends(require_auth),
+) -> dict[str, Any]:
+    """供料 item 一键还原（Issue#375 §3 还原双入口之产品内入口，agent_batch 结果页）。
+
+    映射表与成品 md 直取该 item file 记录的 file_store 登记（``output_path`` +
+    ``vl_md_meta.mapping_path``），服务端完成还原，免上传。skill 引擎映射表 v2
+    走严格校验（坏映射表显式 422 人话，§4 错误表行 5）；local/旧格式回落宽松路径。
+    还原把原文带回用户面 → 必须审计（§3 安全面）。响应带 ``engine`` 数据位（前端
+    按引擎给不同承诺，文案在前端子任务落）。
+    """
+    from app.services.file_management_service import file_store
+    from app.services.restore_entry import RestoreArtifactMissing, restore_file_record
+    from app.services.restore_service import MappingError
+
+    try:
+        _jms.assert_job_owner(store.get_job(job_id), owner_id)
+        item = store.get_item(item_id)
+        if not item or str(item.get("job_id") or "") != str(job_id):
+            raise NotFoundError("item not found")
+        if str(item.get("status") or "") != JobItemStatus.COMPLETED.value:
+            raise ConflictError("该件尚未出稿，无法还原")
+        file_id = str(item.get("file_id") or "")
+        record = file_store.get(file_id)
+        if record is None:
+            raise NotFoundError("file not found")
+        try:
+            result = restore_file_record(record)
+        except RestoreArtifactMissing as exc:
+            # 产物缺失 = 404，与 agent-md 端点同契约（「未出稿 409 / 产物缺失 404 /
+            # 映射表损坏 422」两级端点一致，§4 错误表行 5）；未出稿 409 只留给
+            # 上面 item 状态门。
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MappingError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    audit_log(
+        "restore", "job_item", item_id, user=owner_id,
+        detail={
+            "job_id": job_id,
+            "engine": result["engine"],
+            "restored_count": result["restored_count"],
+            "ambiguous": len(result["ambiguous"]),
+            "unknown": len(result["unknown"]),
+        },
+    )
+    return result
 
 
 @router.post("/{job_id}/items/{item_id}/review/commit", response_model=JobItemResponse)

@@ -13,6 +13,7 @@
   形似替换词但映射表没有的裸形态进 unknown(安全信号不失守)。
 """
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -43,6 +44,15 @@ _PSEUDONYM_VALUE_RE = re.compile(r"[^\W某]某[一二三四五六七八九十]{0
 _BOUNDARY_CONT_RE = re.compile(r"[0-9〇一二三四五六七八九十月日年时分秒号代初末底中旬区县市省旗镇乡村路街巷道屯清新]")
 
 VALID_POLICIES = ("safe", "first")
+
+
+class MappingError(ValueError):
+    """映射表文档非法（坏 JSON / 缺 v2 必填字段 / 条目缺 original_text 等）。
+
+    Issue#375 fail-closed（§4「还原坏映射表 → 显式报错」）：此前还原侧对非法文档
+    静默按空映射处理（坏 JSON 静默空映射 = 一处都不还原还不报错），修复为一律
+    显式报错。信息只点名字段/条目 id，不带原文值。
+    """
 
 
 @dataclass
@@ -137,6 +147,78 @@ def _ingest_items_list(mapping: Mapping, items: list) -> None:
             texts=[original],
             type=str(entry["entity_type"]) if entry.get("entity_type") else None,
         )
+
+
+def _load_mapping(source: "str | object") -> "tuple[Mapping, dict]":
+    """映射表 v2 严格加载（Issue#375 §3）：JSON 文本或已解析对象 → (Mapping, 元数据)。
+
+    schema 校验 fail-closed（run-1 遗留「坏 JSON 静默空映射」的修复主体）：
+      * 坏 JSON / 顶层非对象 → :class:`MappingError`；
+      * 缺 ``engine`` / ``engine`` 非非空字符串 → MappingError；
+      * 缺 ``items`` / ``items`` 非数组 → MappingError；
+      * 条目非对象 / 缺 ``original_text`` / 非保留条目缺 ``replacement`` → MappingError
+        （逐条点名 id/序号，不带原文值）。
+
+    keep 条目（``excluded=true``，replacement=null）是 v2 契约的合法形状：未替换
+    无需还原，静默跳过不算违例。多条不同原文撞同一替换值 → 合并为一对多候选
+    （还原时按 policy 处理），**绝不覆盖丢原文**。
+
+    无 ``engine`` 键的文档（local 引擎 ``{"items":[5键]}``、历史 v1/扁平格式）不经
+    此函数——调用方按形状分流到 :func:`normalize_mapping` 宽松路径（兼容不破坏）。
+    """
+    if isinstance(source, str):
+        try:
+            raw = json.loads(source)
+        except json.JSONDecodeError as exc:
+            raise MappingError(
+                f"映射表不是合法 JSON（{exc.msg}，第 {exc.lineno} 行）——"
+                "请重新下载映射表，或用出稿任务重出一份"
+            ) from exc
+    else:
+        raw = source
+    if not isinstance(raw, dict):
+        raise MappingError(
+            f"映射表顶层必须是对象（得到 {type(raw).__name__}）——请确认上传的是映射表 JSON"
+        )
+    engine = raw.get("engine")
+    if not isinstance(engine, str) or not engine.strip():
+        raise MappingError("映射表缺 engine 字段（不是映射表 v2 文档）——请重新出稿获取 v2 映射表")
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise MappingError("映射表 v2 缺 items 数组——请重新出稿获取 v2 映射表")
+
+    mapping = Mapping()
+    for idx, item in enumerate(items):
+        eid = str(item.get("id") or f"items[{idx}]") if isinstance(item, dict) else f"items[{idx}]"
+        if not isinstance(item, dict):
+            raise MappingError(f"映射表条目 {eid} 必须是对象")
+        original = item.get("original_text")
+        if not isinstance(original, str) or not original.strip():
+            raise MappingError(
+                f"映射表条目 {eid} 缺 original_text（无原文可还原）——该映射表已损坏，请重新出稿"
+            )
+        excluded = bool(item.get("excluded"))
+        if excluded:
+            continue  # keep 条目：未替换，无需还原
+        replacement = item.get("replacement")
+        if not isinstance(replacement, str) or not replacement.strip():
+            raise MappingError(
+                f"映射表条目 {eid} 缺非空 replacement（非保留条目必须带替换值）——请重新出稿"
+            )
+        entry = mapping.entries.get(replacement)
+        if entry is None:
+            mapping.entries[replacement] = MappingEntry(
+                texts=[original],
+                type=str(item["entity_type"]) if item.get("entity_type") else None,
+            )
+        elif original not in entry.texts:
+            entry.texts.append(original)  # 撞替换值：合并候选，绝不覆盖丢原文
+    spec_version = raw.get("spec_version")
+    meta = {
+        "engine": engine.strip(),
+        "spec_version": spec_version.strip() if isinstance(spec_version, str) else "",
+    }
+    return mapping, meta
 
 
 def _pseudonym_like(key: str) -> bool:

@@ -1194,6 +1194,16 @@ def get_agent_md_mapping(store: JobStore, job_id: str, item_id: str) -> dict[str
     映射表本体在 file_store（agent_md_draft.mapping）；决策在 review draft
     （agent_md_decisions）。响应形状与单文件供料 mapping 端点同构（{items:[...]}），
     前端映射确认表两线共用同一数据契约。
+
+    Issue#375 接线修复 + 审阅可见性（§3）：
+      * 投影从 5 键放行到 8 键——action/page/note 随条目透出（「为什么没打」
+        可见性）；local 旧草稿没有这三键 → 缺省 ``""``/``None``/``""``，旧字段
+        （id/original_text/entity_type/replacement/excluded）形状不变。
+      * ``agent_md_ledger_revisions``（账本修订）随决策一并就地套用，前端看到
+        的映射表 = commit 将采用的确认后备账本视图。此处的套用是**展示态**
+        （宽松：未知 id 跳过）；契约级校验只在 commit 的 apply_ledger（严格）。
+      * ``run_summary`` 透出（引擎/各步耗时/自检轮次/条目数/spec_version）；
+        local 旧草稿无 run_summary → None。
     """
     from app.services.agent_md_batch import load_draft
     from app.services.file_management_service import file_store
@@ -1212,6 +1222,10 @@ def get_agent_md_mapping(store: JobStore, job_id: str, item_id: str) -> dict[str
             "entity_type": str(m.get("entity_type") or ""),
             "replacement": str(m.get("replacement") or ""),
             "excluded": bool(m.get("excluded")),
+            # Issue#375：审计三件套透传；旧草稿缺键给中性缺省，形状对前端稳定
+            "action": str(m.get("action") or ""),
+            "page": m.get("page"),
+            "note": str(m.get("note") or ""),
         }
         for m in draft.get("mapping") or []
     ]
@@ -1227,12 +1241,132 @@ def get_agent_md_mapping(store: JobStore, job_id: str, item_id: str) -> dict[str
         action = d.get("action")
         if action == "exclude":
             target["excluded"] = True
+            target["action"] = "keep"  # 与 commit 的账本改判一致（exclude=保留原文）
         elif action == "keep":
             target["excluded"] = False
         elif action == "custom":
             target["replacement"] = str(d.get("replacement") or target["replacement"])
             target["excluded"] = False
-    return {"items": mapping}
+    for r in saved.get("agent_md_ledger_revisions") or []:
+        target = by_id.get(str(r.get("id")))
+        if target is None:
+            continue
+        action = r.get("action")
+        if action not in ("mask", "pseudonym", "keep"):
+            continue
+        target["action"] = str(action)
+        target["excluded"] = action == "keep"
+        if action == "keep":
+            target["replacement"] = ""
+        else:
+            rep = r.get("replacement")
+            if isinstance(rep, str) and rep:
+                target["replacement"] = rep
+        note = r.get("note")
+        if isinstance(note, str) and note:
+            target["note"] = note
+    run_summary = draft.get("run_summary")
+    return {
+        "items": mapping,
+        "run_summary": run_summary if isinstance(run_summary, dict) else None,
+    }
+
+
+def get_agent_md_run_events(store: JobStore, job_id: str, item_id: str) -> dict[str, Any]:
+    """供料 item 的过程事件流读取（Issue#375 §6.1/§6.2 任务详情时间线数据源）。
+
+    **只读白名单事件**：读侧对每条记录重跑 ``validate_event``（与写入器同一契约），
+    被篡改/越权字段的记录整条剥掉并计入 ``dropped``——纵深防御，即使存储文件被
+    直接改写（quote/note/自由文本/PII 注入），响应也只会出现白名单位。
+
+    响应形状::
+
+        {"task_id": "<job>-<item>", "engine": str|None, "dropped": int,
+         "events": [...], "summary": {pages, entries, replacements, rounds,
+                                      review_pack, failed_code}}
+
+    ``summary`` 由事件派生（固定摘要区「账本 N 条 · 自检 N 轮 · 复核包已生成」的
+    数据源）：entries/replacements/rounds/pages 取最后一次出现；``review_pack``
+    只在存在 package 段完成事件时为真（引擎今天不产复核包 → 恒 False，不许编造）；
+    ``failed_code`` 取最后一条 run_failed 的机读码（失败三段式卡）。未产生任何
+    运行（local 草稿/识别未跑）= 空事件流 + None 摘要，200 而非 404——轮询期间
+    这是常态而非错误。
+    """
+    from app.services.agent_runtime.events import EVENT_SCHEMAS, RunEventStore, validate_event
+    from app.services.agent_runtime.skill_engine import event_task_id
+
+    get_job_and_item(store, job_id, item_id)  # item 必须属于该 job（跨 job 挂靠 → NotFound）
+
+    engine: str | None = None
+    try:
+        from app.services.agent_md_batch import load_draft
+        from app.services.file_management_service import file_store
+
+        item = store.get_item(item_id) or {}
+        info = file_store.get(str(item.get("file_id") or ""))
+        draft = load_draft(info)
+        rs = (draft or {}).get("run_summary")
+        if isinstance(rs, dict) and isinstance(rs.get("engine"), str) and rs["engine"]:
+            engine = str(rs["engine"])
+    except Exception:  # noqa: BLE001 - 引擎标识是增强信息，草稿读不到不影响事件流
+        engine = None
+
+    raw = RunEventStore().read(event_task_id(job_id, item_id))
+    events: list[dict[str, Any]] = []
+    dropped = 0
+    for rec in raw:
+        if not isinstance(rec, dict):
+            dropped += 1
+            continue
+        name = rec.get("event")
+        fields = {k: v for k, v in rec.items() if k not in ("ts", "task_id", "event")}
+        if (
+            not isinstance(name, str)
+            or name not in EVENT_SCHEMAS
+            or validate_event(name, fields) is not None
+        ):
+            dropped += 1
+            continue
+        events.append(rec)
+
+    summary = _summarize_run_events(events)
+    return {
+        "task_id": event_task_id(job_id, item_id),
+        "engine": engine,
+        "dropped": dropped,
+        "events": events,
+        "summary": summary,
+    }
+
+
+def _summarize_run_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """事件流 → 固定摘要（取最后一次出现的计数字段；轮次取 max；失败取最后机读码）。"""
+    pages = entries = replacements = rounds = None
+    failed_code: str | None = None
+    review_pack = False
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        if isinstance(e.get("pages"), int) and e["pages"] > 0:
+            pages = e["pages"]
+        if isinstance(e.get("entries"), int) and e["entries"] >= 0:
+            entries = e["entries"]
+        if isinstance(e.get("replacements"), int) and e["replacements"] >= 0:
+            replacements = e["replacements"]
+        if isinstance(e.get("round"), int) and e["round"] >= 1:
+            rounds = e["round"] if rounds is None else max(rounds, e["round"])
+        if e.get("stage") == "package" and e.get("event") in ("stage_done", "run_done"):
+            review_pack = True
+        if e.get("event") == "run_failed" and isinstance(e.get("code"), str):
+            failed_code = e["code"]
+    return {
+        "pages": pages,
+        "entries": entries,
+        "replacements": replacements,
+        "rounds": rounds,
+        "review_pack": review_pack,
+        "failed_code": failed_code,
+    }
 
 
 def save_review_draft(store: JobStore, job_id: str, item_id: str, payload: dict) -> dict[str, Any]:
@@ -1388,10 +1522,13 @@ async def commit_agent_md_review(
     item: dict[str, Any],
     decisions: list,
     *,
+    ledger_revisions: list | None = None,
     reviewer: str = "local",
 ) -> dict[str, Any]:
     """供料批量确认（Issue#196）：应用映射决策 → 渲染三产物 → file_store 登记 → COMPLETED。
 
+    Issue#375：skill 草稿改判走「修订账本 → 重跑库化 apply_ledger」（``ledger_revisions``
+    为账本修订通道，decisions 语义不变）；校验不过 = 显式失败不产出。
     失败打回 AWAITING_REVIEW 带 error_message（可改后重提），与 Redactor 路径语义对齐；
     草稿缺失（如识别段未跑完）同样打回，由用户重跑识别修复。
     """
@@ -1408,7 +1545,7 @@ async def commit_agent_md_review(
         raise NotFoundError("file not found")
 
     try:
-        patch = commit_agent_md_item(file_info, decisions)
+        patch = commit_agent_md_item(file_info, decisions, ledger_revisions=ledger_revisions)
     except Exception as exc:
         logger.error("agent_md commit failed for item %s: %s", item["id"][:8], exc)
         store.set_item_error_message(item["id"], str(exc)[:500])
@@ -1424,6 +1561,8 @@ async def commit_agent_md_review(
             "decisions_count": len(decisions or []),
             "excluded": sum(1 for d in (decisions or []) if d.get("action") == "exclude"),
             "custom": sum(1 for d in (decisions or []) if d.get("action") == "custom"),
+            # Issue#375：账本修订条数（审计摘要口径补全；修订明细仍在 review_draft/run 目录）
+            "ledger_revisions": len(ledger_revisions or []),
         }
         file_store.set(file_id, info)
 
@@ -1471,11 +1610,12 @@ async def commit_all_agent_md_reviews(
         try:
             _file_id, draft = drafts.get(item_id, (item.get("file_id"), {}))
             decisions = (draft or {}).get("agent_md_decisions") or []
+            revisions = (draft or {}).get("agent_md_ledger_revisions") or []
             async with _file_store_lock:
                 file_info = file_store.get(str(item["file_id"]))
             if not file_info:
                 raise ValueError("file not found")
-            patch = commit_agent_md_item(file_info, decisions)
+            patch = commit_agent_md_item(file_info, decisions, ledger_revisions=revisions)
             async with _file_store_lock:
                 info = file_store.get(str(item["file_id"])) or dict(file_info)
                 info.update(patch)
@@ -1484,6 +1624,8 @@ async def commit_all_agent_md_reviews(
                     "decisions_count": len(decisions or []),
                     "excluded": sum(1 for d in (decisions or []) if d.get("action") == "exclude"),
                     "custom": sum(1 for d in (decisions or []) if d.get("action") == "custom"),
+                    # Issue#375：账本修订条数（与单件 confirm 同口径）
+                    "ledger_revisions": len(revisions or []),
                 }
                 file_store.set(str(item["file_id"]), info)
             store.complete_item_review(item_id, reviewer=reviewer)
@@ -1535,9 +1677,14 @@ async def commit_review(
 
     # 供料批量（Issue#196）：确认对象是映射表，渲染三产物替代 Redactor；
     # 渲染为 CPU 毫秒级同步完成，不经 redacting 态、不入队 redaction。
+    # Issue#375：账本修订（agent_md_ledger_revisions）随决策一并传入——skill 草稿
+    # 按确认后备账本重跑 apply_ledger（改判=修订账本，零模型调用）。
     if str(job.get("job_type") or "") == JobType.AGENT_BATCH.value:
         return await commit_agent_md_review(
-            store, job, item, payload.get("agent_md_decisions") or [], reviewer=reviewer,
+            store, job, item,
+            payload.get("agent_md_decisions") or [],
+            ledger_revisions=payload.get("agent_md_ledger_revisions") or [],
+            reviewer=reviewer,
         )
 
     store.mark_item_redacting(item_id)
