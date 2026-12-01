@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-01（Issue#373）
+
+- **docs：对外口径统一——LICENSE 版权与商用联系更换为本项目，README 致谢措辞精确化，SECURITY/CODEOWNERS 原作者身份清零**——① `LICENSE` 版权行改为 `李游（LexMask 墨隐）`；商用授权联系（第 4 节）改为维护者邮箱 `leeyouayou@gmail.com`。② `README.md` 致谢：原「参考了开源实现」不精确（参考对象为 source-available 项目）⇒ 改为「项目早期架构与技术思路参考了 …（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现」。③ 同族残留一并清理（Issue 正文三条之外）：`SECURITY.md` 漏洞联系人由原作者 GitHub 主页改为维护者主页 + 邮箱；`.github/CODEOWNERS` 五处 owner 改为 `@youayou-Lee`（原作者既无权限、也不应挂名 owner）。④ `SECURITY.md` 模型来源行 Hugging Face → ModelScope，与「模型权重一律 ModelScope」纪律对齐。
+  - **范围边界**：第三方组件（LocateAnything-3B 权重、PyMuPDF AGPL）授权清理不在本 Issue，另行推进。
+
 ## 2026-11-18（Issue#351 P2）
 
 - **fix：侧边栏服务面板降级 + 术语残留清零（P2，#351 走查收官批）**——① **服务面板降级**（`app-sidebar.tsx`）：SidebarFooter 常驻卡（三服务明细+GPU 显存+版本行，约 150px，窄栏挤成竖排断字）降级为「本地服务」标题+刷新按钮一行；总体状态点删除（AppHeader 已有 health-indicator，同一信息只出现一次）；明细的正规归宿=系统设置→服务监控（管理员）；版本行挪入 monitoring-panel（`monitoring-build-info`）。冷审实证 `/settings?tab=monitoring` 目的地不存在（hub 只认 types/redaction/words）⇒ 状态行**不做链接**（点击落错页比不能点更糟），刷新按钮保留。② **供料副标题缩短**（`nav.agentMd.sub`）：「案卷转脱敏 Markdown，安全供给云端 AI」（240px 栏宽必截断）→「案卷转脱敏 Markdown」。③ **术语残留**：`batchWizard.status.awaitingReview` 待审阅→待复核（P1 统一复核族时 /batch 向导边界外漏网）；`singleTask.phase.awaiting_review`（待确认）**死键删除**（zh/en 缺席断言钉——tsc/parity 对删键零判别力，冷审 C1 实证）。

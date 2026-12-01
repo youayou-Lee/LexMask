@@ -1,12 +1,12 @@
 # Default owner for everything
-* @TracyWang95
+* @youayou-Lee
 
 # Backend
-/backend/ @TracyWang95
+/backend/ @youayou-Lee
 
 # Frontend
-/frontend/ @TracyWang95
+/frontend/ @youayou-Lee
 
 # Security-sensitive files
-/SECURITY.md @TracyWang95
-/.github/ @TracyWang95
+/SECURITY.md @youayou-Lee
+/.github/ @youayou-Lee
