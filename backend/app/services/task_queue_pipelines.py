@@ -1801,10 +1801,17 @@ class RecognitionPipelineMixin:
     async def _run_agent_md(self, task: TaskItem, cfg: dict) -> str:
         """供料批量识别段（Issue#196）：段落构建 → NER → 映射草稿落 file_store。
 
+        Issue#375 起双引擎（``AGENT_MD_ENGINE``，默认 ``skill``）：
+          * ``skill``——服务端 agent 运行时（账本先行，全可逆）；见
+            :mod:`app.services.agent_runtime.skill_engine`。失败显式上抛，
+            **不回落 local**（Issue 正文 §4/§7-1）。
+          * ``local``——旧 NER 链（本函数余下部分，**字节级不动**）；仅运维/对照/救火。
+
         幂等：file_store 已有合法 ``agent_md_draft``（watchdog 重入队/失败重试）
         则短路复用，不重跑 MinerU。返回 carrier（"mineru"|"text"）供性能记录。
         草稿里含真实姓名，与单文件线同等待遇：不出现在任何日志/进度消息里。
         """
+        from app.core.agent_md_runtime import resolve_agent_md_engine
         from app.services.agent_md_batch import load_draft, run_agent_md_stage1
         from app.services.file_management_service import _file_store_lock, file_store
         from app.services.file_operations import get_file_info
@@ -1821,6 +1828,35 @@ class RecognitionPipelineMixin:
                 "[queue] item=%s agent_md draft exists, skip stage1", task.item_id[:8],
             )
             return str((existing or {}).get("agent_md_draft", {}).get("carrier") or "text")
+
+        # Issue#375：flag=skill 走新路径（账本引擎）；local 走下面的旧链。
+        if resolve_agent_md_engine() == "skill":
+            from app.services.agent_runtime.skill_engine import run_skill_engine
+
+            def _on_progress(stage: str, done: int, total: int, code: str) -> None:
+                store.update_item_progress(
+                    task.item_id, stage=stage, current=done, total=total, message=code,
+                )
+
+            draft = await run_skill_engine(
+                fi,
+                job_id=task.job_id,
+                item_id=task.item_id,
+                on_progress=_on_progress,
+            )
+            async with _file_store_lock:
+                info = file_store.get(task.file_id)
+                if info is None:
+                    info = dict(fi)
+                info["agent_md_draft"] = draft
+                file_store.set(task.file_id, info)
+            logger.info(
+                "[queue] item=%s agent_md(skill) done carrier=%s mapping=%d entries=%d",
+                task.item_id[:8], draft.get("carrier"),
+                len(draft.get("mapping") or []),
+                (draft.get("run_summary") or {}).get("entries"),
+            )
+            return str(draft.get("carrier") or "mineru")
 
         def _on_parse(done: int, total: int) -> None:
             store.update_item_progress(
