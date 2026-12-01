@@ -76,7 +76,7 @@ def _run_summary(run_dir: Path) -> dict:
         "engine": "skill",
         "spec_version": SPEC_VERSION,
         "task_id": "abc123",
-        "event_key": "job375-item375",
+        "event_key": "j375i37",
         "run_dir": str(run_dir),
         "pages": 2,
         "entries": len(ENTRIES),
