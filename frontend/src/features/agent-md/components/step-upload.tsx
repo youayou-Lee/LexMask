@@ -33,6 +33,7 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
 
   const upload = useCallback(
     async (target: File, pwd?: string) => {
+      if (busy) return; // Issue#375 F5：提交中防重复提交——第二次投递不发请求
       setBusy(true);
       setIssue(null);
       setProgress({ percent: 0, loadedBytes: 0, totalBytes: target.size });
@@ -64,19 +65,20 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
         setProgress(null);
       }
     },
-    [onUploaded, t],
+    [busy, onUploaded, t],
   );
 
   const onDrop = useCallback(
     (accepted: File[]) => {
       if (accepted.length === 0) return;
+      if (busy) return; // 提交中拖拽位已置灰（dropzone disabled），回调侧再兜一道
       const picked = accepted[0];
       setFile(picked);
       setNeedPassword(false);
       setPassword('');
       void upload(picked);
     },
-    [upload],
+    [busy, upload],
   );
 
   const onDropRejected = useCallback(
@@ -111,6 +113,13 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
 
   return (
     <section className="flex flex-col gap-4" data-testid="agent-md-step-upload">
+      {/* Issue#375 §6.3 F5（P0·已裁定）：预期设定在提交时——方差预期一句话置顶 */}
+      <p
+        className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm leading-6 text-foreground"
+        data-testid="agent-md-expectation"
+      >
+        {t('agentMd.expectationLine')}
+      </p>
       <p className="text-sm leading-6 text-muted-foreground">{t('agentMd.uploadHint')}</p>
 
       <div
@@ -159,6 +168,10 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
               aria-valuemax={100}
             />
           </div>
+          {/* Issue#375 F5：提交中防重复提交的说明就挂在提交态本身上 */}
+          <p className="text-xs text-muted-foreground" data-testid="agent-md-submitting">
+            {t('agentMd.submittingHint')}
+          </p>
         </div>
       )}
 

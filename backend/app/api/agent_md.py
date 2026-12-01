@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ARTIFACT_SUFFIX = {"md": ".md", "mapping": ".mapping.json", "retained": ".retained_fields.json"}
+# Issue#375：本线（playground /agent-md 单文件动线）的真实引擎标识。今天该线固定
+# 走旧 NER 链；AGENT_MD_ENGINE flag 只作用于批量线 _run_agent_md。该线换接 skill
+# 引擎时改这里（status 端点随之透出），前端引擎分支文案零改动。
+_LINE_ENGINE = "local"
 
 
 async def _prepare_pdf(file_bytes: bytes, password: str | None, stored_path: str) -> None:
@@ -136,6 +140,11 @@ async def status(task_id: str, owner_id: str = Depends(require_auth)):
     Issue#212：`dropped_blocks` 与 `chars` 恒存在（0 / 空 dict 也显式返回），
     使"解析成功但表格全空"这类静默失败可被前端与运维按码取数；`warnings`
     只回前 20 条，`warnings_total` 给全量条数。
+    Issue#375：`engine` 透出**本线真实引擎**——playground /agent-md 线今天固定走
+    旧 NER 链（``AGENT_MD_ENGINE`` flag 只作用于批量线 ``_run_agent_md``），故恒
+    ``local``。引擎分支文案（skill=全可逆 vs local=仅化名可逆）以此为准，**不许**
+    把 flag 值当本线引擎报（会把「全可逆」说给仅化名可逆的线）。该线将来换接
+    skill 引擎时改 ``_LINE_ENGINE`` 事实来源即可，前端分支零改动。
     """
     task = _get_owned(task_id, owner_id)
     dropped = task.dropped_blocks or {}
@@ -143,6 +152,8 @@ async def status(task_id: str, owner_id: str = Depends(require_auth)):
         "task_id": task.task_id,
         "state": task.state.value,
         "stage": task.stage,
+        # 本线真实引擎（常量，见 docstring）；该线接 skill 引擎后随事实翻转
+        "engine": _LINE_ENGINE,
         "pages_done": task.pages_done,
         "pages_total": task.pages_total,
         "message": task.message,
@@ -245,6 +256,44 @@ async def artifacts(task_id: str, kind: str, owner_id: str = Depends(require_aut
     if not path or not os.path.exists(path):
         raise AppError(status_code=404, error_code="ARTIFACT_NOT_FOUND", message="产物文件缺失")
     return FileResponse(path, filename=os.path.basename(path))
+
+
+@router.get("/agent-md/{task_id}/restore")
+async def restore_task(task_id: str, owner_id: str = Depends(require_auth)):
+    """产品内一键还原（Issue#375 §3 还原双入口之一，单文件结果页还原入口）。
+
+    映射表与成品 md 直取 file_store 登记路径，服务端完成还原，**免上传**；上传式
+    restore 页（skill 离线产物/外部映射）契约不变保留。还原把原文带回用户面，
+    必须审计（§3 安全面「下载审计」同源）。错误显式：未出稿 409 / 产物缺失 404 /
+    映射表损坏 422（人话 + 下一步动作，§4 错误表行 5）。
+    """
+    from app.services.restore_entry import RestoreArtifactMissing, restore_file_record
+    from app.services.restore_service import MappingError
+
+    task = _get_owned(task_id, owner_id)
+    if task.state != TaskState.COMPLETED or not task.output_file_id:
+        raise AppError(
+            status_code=409, error_code="TASK_NOT_COMPLETED", message="任务尚未出稿，无法还原"
+        )
+    record = fms.file_store.get(task.output_file_id)
+    if record is None:
+        raise AppError(status_code=404, error_code="ARTIFACT_NOT_FOUND", message="产物不存在或任务未完成")
+    try:
+        result = restore_file_record(record)
+    except RestoreArtifactMissing as exc:
+        raise AppError(status_code=404, error_code="RESTORE_ARTIFACT_MISSING", message=str(exc)) from exc
+    except MappingError as exc:
+        raise AppError(status_code=422, error_code="RESTORE_MAPPING_INVALID", message=str(exc)) from exc
+    audit_log(
+        "restore", "agent_md_task", task_id, user=owner_id,
+        detail={
+            "engine": result["engine"],
+            "restored_count": result["restored_count"],
+            "ambiguous": len(result["ambiguous"]),
+            "unknown": len(result["unknown"]),
+        },
+    )
+    return result
 
 
 def _get_owned(task_id: str, owner_id: str, *, not_found_message: str = "任务不存在"):

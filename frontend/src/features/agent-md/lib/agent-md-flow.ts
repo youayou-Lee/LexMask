@@ -10,6 +10,10 @@ export interface MappingItemDto {
   entity_type: string;
   replacement: string;
   excluded: boolean;
+  /** Issue#375 审计三件套（旧草稿缺键给中性缺省）。 */
+  action?: string;
+  page?: number | null;
+  note?: string;
 }
 
 /** POST /agent-md/{id}/confirm 的单条决策。 */

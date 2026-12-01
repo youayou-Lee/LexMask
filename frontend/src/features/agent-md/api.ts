@@ -29,6 +29,8 @@ export interface AgentMdStatus {
   dropped_blocks?: AgentMdDroppedBlocks;
   /** 选中表示的正文（text/table）字符数。 */
   chars?: number;
+  /** Issue#375：本线真实引擎（skill|local）——引擎分支文案（还源/标识）据此渲染。 */
+  engine?: string;
 }
 
 /** GET /agent-md/tasks 的任务索引行（Issue#282）。 */
@@ -72,6 +74,25 @@ export interface UploadProgress {
 export interface ConfirmResult {
   output_file_id: string;
   downloads: { md: string; mapping: string; retained: string };
+}
+
+/** GET /agent-md/{id}/restore 的返回体（Issue#375 产品内一键还原）。 */
+export interface RestoreResultDto {
+  file_id: string;
+  /** 引擎数据位：skill=全可逆；local=仅化名可逆（承诺文案按引擎分支，前端子任务落）。 */
+  engine: string;
+  spec_version: string;
+  restored_md: string;
+  restored_count: number;
+  ambiguous: { key: string; candidates: string[]; reason?: string; occurrences?: number }[];
+  unknown: string[];
+  hits: Record<string, number>;
+  parse_warnings: string[];
+  /**
+   * 星号 mask 替换值被字面还原的处数（冷评审披露面）：星号值是通用形态，若脱敏前
+   * 文档中本就印有同形态打码串会被一并还原——>0 时须提示人工核对，不可默认逐字节=原文。
+   */
+  mask_restored_count?: number;
 }
 
 /**
@@ -235,5 +256,15 @@ export const agentMdApi = {
   /** 产物下载地址（配合 downloadFile/authenticatedBlobUrl 携带凭据使用）。 */
   artifactUrl(taskId: string, kind: 'md' | 'mapping' | 'retained'): string {
     return `/api/v1/agent-md/${taskId}/artifacts/${kind}`;
+  },
+
+  /**
+   * 产品内一键还原（Issue#375 §3 双入口之一）：服务端直取 file_store 的映射表与
+   * 成品 md 完成还原，免上传；上传式还原页（skill 离线产物/外部映射）保留。
+   */
+  async restore(taskId: string): Promise<RestoreResultDto> {
+    const res = await authFetch(`/api/v1/agent-md/${taskId}/restore`);
+    if (!res.ok) await readError(res, 'agentMd.restoreFailed');
+    return res.json();
   },
 };

@@ -203,7 +203,9 @@ export function AgentMd() {
           }}
         />
       )}
-      {step === 'result' && taskId && <StepResult taskId={taskId} onNewUpload={resetToUpload} />}
+      {step === 'result' && taskId && (
+        <StepResult taskId={taskId} onNewUpload={resetToUpload} engine={status?.engine} />
+      )}
     </div>
   );
 }

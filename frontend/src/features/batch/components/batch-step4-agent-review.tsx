@@ -30,6 +30,11 @@ import {
 import { useBatchWizardContext } from '../batch-wizard-context';
 import { RECOGNITION_DONE_STATUSES, type BatchRow } from '../types';
 
+/** Issue#375 验收条件 A：基准 keep 条目（保留项，无替换值）——「恢复自动」无值可恢复，入口锁死。 */
+export function isBaselineKeep(item: MappingItemDto): boolean {
+  return item.excluded && !item.replacement;
+}
+
 function reviewableAgentRows(rows: BatchRow[]): BatchRow[] {
   return rows.filter(
     (row) =>
@@ -141,6 +146,9 @@ export function BatchStep4AgentReview() {
 
   const toggleExclude = useCallback(
     (item: MappingItemDto) => {
+      // Issue#375 验收条件 A：基准 keep 条目（excluded 且 replacement=null）无替换值可恢复，
+      // 切回「打码」会发 keep 决策撞 commit 显式 ValueError——直接锁死入口，防止死路。
+      if (isBaselineKeep(item)) return;
       const prev = edits[item.id];
       const nowExcluded = prev ? prev.action !== 'exclude' : !item.excluded;
       setEdit(item.id, nowExcluded ? { id: item.id, action: 'exclude' } : { id: item.id, action: 'keep' });
@@ -365,8 +373,20 @@ export function BatchStep4AgentReview() {
                   const state = effectiveState(item);
                   return (
                     <tr key={item.id} className="border-b last:border-0" data-testid={`agent-mapping-row-${item.id}`}>
-                      <td className="max-w-64 truncate py-2 pr-3" title={item.original_text}>
-                        {item.original_text}
+                      <td className="max-w-64 py-2 pr-3">
+                        <div className="truncate" title={item.original_text}>
+                          {item.original_text}
+                        </div>
+                        {/* Issue#375 §3 审阅增强：「为什么没打」理由可见（note 折叠为一行小字）。 */}
+                        {item.note ? (
+                          <div
+                            className="truncate text-2xs text-muted-foreground"
+                            title={item.note}
+                            data-testid={`agent-mapping-note-${item.id}`}
+                          >
+                            {item.note}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-2 pr-3">
                         <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[11px]">
@@ -383,11 +403,16 @@ export function BatchStep4AgentReview() {
                         />
                       </td>
                       <td className="py-2 text-right">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                        <label
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                          title={
+                            isBaselineKeep(item) ? t('agentMd.baselineKeepLocked') : undefined
+                          }
+                        >
                           <input
                             type="checkbox"
                             checked={state.excluded}
-                            disabled={currentReadOnly}
+                            disabled={currentReadOnly || isBaselineKeep(item)}
                             onChange={() => toggleExclude(item)}
                             data-testid={`agent-mapping-exclude-${item.id}`}
                           />
