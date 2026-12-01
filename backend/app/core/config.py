@@ -430,7 +430,7 @@ class Settings(BaseSettings):
     AMOUNT_VALUE_QUERY_LABEL: str = "数值"
     HAS_NER_MAX_TYPES_PER_REQUEST: int = 12
     HAS_NER_CUSTOM_MAX_TYPES_PER_REQUEST: int = 16
-    # Owner decision (Tracy 2026-07-10): NER batch token budget runs at the
+    # Owner decision (2026-07-10): NER batch token budget runs at the
     # model context scale — 900 split batches too aggressively and diluted
     # recall; 8072 keeps one batch for typical pages (context ceiling 8192).
     HAS_NER_TYPE_BATCH_TARGET_TOKENS: int = 8072

@@ -74,7 +74,7 @@ cd frontend && npm run build && npm test && npm run lint
 
 ## 致谢
 
-项目演进过程中参考了开源实现 [DataInfra-RedactionEverything](https://github.com/ttttccxxui/DataInfra-RedactionEverything)。
+项目早期架构与技术思路参考了 [DataInfra-RedactionEverything](https://github.com/ttttccxxui/DataInfra-RedactionEverything)（source-available 项目）。当前前端、业务层与交付链路已为本项目独立重构实现，详情见各模块文档。
 
 ## 许可证
 

@@ -14,7 +14,7 @@ If you discover a security vulnerability, please follow responsible disclosure:
 
 1. **Do not** open a public Issue. / **不要**在公开 Issue 中描述漏洞细节。
 2. Use [GitHub Security Advisories](https://github.com/youayou-Lee/LexMask/security/advisories/new) to report privately. / 使用 GitHub Security Advisories 私下报告。
-3. Or contact the maintainer directly via [GitHub profile](https://github.com/TracyWang95). / 或通过 GitHub 主页联系维护者。
+3. Or contact the maintainer directly via [GitHub profile](https://github.com/youayou-Lee) or at leeyouayou@gmail.com. / 或通过 GitHub 主页或邮箱 leeyouayou@gmail.com 联系维护者。
 
 We will acknowledge receipt within **48 hours** and aim to provide a fix within **7 days**.
 
@@ -27,7 +27,7 @@ We will acknowledge receipt within **48 hours** and aim to provide a fix within 
 | **无云端依赖** | 所有 AI 推理（OCR、NER、Vision）本地运行，零外部 API 调用 |
 | **数据隔离** | 上传文件仅存储在本地文件系统 `backend/uploads/` |
 | **网络边界** | 服务设计为内网部署，请勿暴露到公网 |
-| **模型来源** | 模型权重仅从官方渠道下载（[Hugging Face](https://huggingface.co/xuanwulab)、[PaddlePaddle](https://www.paddlepaddle.org.cn/)） |
+| **模型来源** | 模型权重（含 PaddleX 系）默认从官方渠道 [ModelScope](https://modelscope.cn/) 下载（本项目纪律，部署侧 `PADDLE_PDX_MODEL_SOURCE=modelscope`）；[PaddlePaddle](https://www.paddlepaddle.org.cn/) 仅作为 `paddlepaddle` 运行时的 pip 分发渠道。注：部分历史部署脚本仍保留 Hugging Face 镜像下载路径，将另行清理。 |
 
 ## Deployment Best Practices / 部署建议
 

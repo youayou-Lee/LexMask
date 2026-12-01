@@ -29,7 +29,7 @@ _NER_CHARS_PER_TOKEN = 2
 # 每个中文类型名在请求中的固定 token 开销
 _NER_TOKENS_PER_TYPE = 8
 # 单批次目标 token 预算的最小下限（防呆：env 误配过小也不低于千级——
-# Tracy: 128 太小，预算按 8k 级跑）
+# Owner 裁定：128 太小，预算按 8k 级跑）
 _NER_MIN_TARGET_TOKENS = 1024
 
 # Issue #23 轴A：类型语义分组映射（canonical type id -> 组标签）。

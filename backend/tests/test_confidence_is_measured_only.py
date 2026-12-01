@@ -2,7 +2,7 @@
 
 """A confidence must be something a model measured, or absent.
 
-Tracy's rule: 不能有编的置信度. A number rendered as "87%" tells the user the
+项目铁律：不能有编的置信度. A number rendered as "87%" tells the user the
 model weighed this box and landed there. Stamping a constant when nothing was
 measured makes an unchecked guess look checked, which is worse than a blank.
 

@@ -120,6 +120,13 @@ function getWslHost() {
   return match[0];
 }
 
+function getWslHome() {
+  const result = spawnSync('wsl.exe', ['-e', 'bash', '-lc', 'printf %s "$HOME"'], {
+    encoding: 'utf8',
+  });
+  return (result.stdout || '').trim() || '/root';
+}
+
 function preferWslUrl(value, port, suffix = '') {
   const raw = String(value || '').trim();
   if (!raw || /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(raw)) {
@@ -421,7 +428,7 @@ async function startLocateAnything() {
   const wslRoot = winToWsl(repoRoot);
   const wslBackend = winToWsl(backendDir);
   const cuda = shellQuote(env.CUDA_VISIBLE_DEVICES || '0');
-  const locateDeps = env.LOCATE_ANYTHING_DEPS || '/home/tracy/.cache/lexmask/locateanything-hf-deps';
+  const locateDeps = env.LOCATE_ANYTHING_DEPS || `${getWslHome()}/.cache/lexmask/locateanything-hf-deps`;
   const locatePythonPath = [locateDeps, path.posix.join(wslBackend, 'scripts'), wslBackend].join(':');
   await ensurePortFree(Number(locatePort), 'locateanything', wslHost);
   const locateAnything = spawnWsl(

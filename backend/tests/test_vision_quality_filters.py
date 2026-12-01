@@ -829,7 +829,7 @@ def test_large_header_row_survives_downpress() -> None:
     # The real production choke point is split_regions_across_lines, which trims
     # over-tall single rows to the page median. A large-font header (court name)
     # is legitimately taller than the body grid and must NOT be flattened — the
-    # bug Tracy saw as 昆明市盘龙区人民法院 read flat. (match-only tests missed this.)
+    # bug where 昆明市盘龙区人民法院 read flat. (match-only tests missed this.)
     from app.services.vision.ocr_entity_match import split_regions_across_lines
 
     body = [_char_block("住昆明市盘龙区某某某", 60, 300 + k * 40, 20, 30) for k in range(5)]
