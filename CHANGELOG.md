@@ -11,7 +11,8 @@
   - **判据方向显式纠正**：Issue 正文 ④⑤「转红⇒改」写反，本 PR 取「值变异转红⇒断言有效⇒留；仍绿⇒空洞⇒改」，理由与 worked example 见 #377 评论「验收方案 v2」第〇节。
   - **结果**：**删 0 / 改 0 / 留 51**。45 条经 `raise BaseException` 可达性 + 值变异有效性验证；6 条无已变函数体（2 条纯版权头、4 条模块级变更经模块常量变异转红）；2 处模块级变更（`entity_schemas` 的 Literal 扩枚举、`visual_feature_categories` 的排除集清空）经人工核对确认测试不触及 ⇒ 留。
   - **域修正**：#373 版权头更新后，逐字节继承 72 → **71**、失效候选 52 → **51**（`test_vision_quality_filters.py` 脱离继承集）。
-  - **新增** `backend/tests/README.md`：四层划分（L1 单元 / L1 契约 / L2 外部依赖集成 / 支持模块）、命名规范（`test_<module>.py` / `test_issue<N>_<topic>.py`）、可复跑一致性检查（313 = 200 + 109 + 4，非 `test_` 前缀恰为 4 个支持模块）。
+  - **新增** `backend/tests/README.md`：后端测试组织轴四层（单元 / 契约 / 外部依赖集成 / 支持模块，与 WORKFLOW §3 的 L1/L2/L3 非同一编号，已给映射）、命名规范（`test_<module>.py` / `test_issue<N>_<topic>.py`，kebab-case 仅约束新增文件、现存 94 个 snake_case 不追溯）、可复跑一致性检查（313 = 200 + 109 + 4，非 `test_` 前缀恰为 4 个支持模块；kebab-case 计数 0 与「不追溯」一致）。
+  - **门⑥ 冷审处置（APPROVE WITH FIXES → 全闭环）**：Important-A 变异 harness 收尾未回滚（8 个产品文件带未提交改动、含 `ocr_has_vision_service.py` 一处活变异）⇒ 已 `git checkout -- backend/app/` 清场并复验 `grep MUT377` = 0；Important-B/C README 的 L2 编号冲突与 kebab-case 规则 ⇒ 改为组织轴并加映射、kebab-case 显式「不追溯」；Minor D–J 同批修（命名描述、dicom 集成层收窄、自建数改 238、条件 skip 清单、层级互斥性说明、补第 52 条记录、文件末换行）。
   - **范围**：零产品代码改动；12 个一致继承模块归属决策与用例数口径刷新见 #378。
 ## 2026-12-01（Issue#372 环节一）
 
