@@ -111,8 +111,19 @@ export function StepReview({ items, onConfirm }: StepReviewProps) {
                   edit?.action === 'custom' ? edit.replacement ?? '' : item.replacement;
                 return (
                   <TableRow key={item.id} data-testid={`agent-md-row-${index}`}>
-                    <TableCell className="max-w-0 truncate font-medium" title={item.original_text}>
-                      {item.original_text}
+                    <TableCell className="max-w-0 font-medium" title={item.original_text}>
+                      <div className="truncate">{item.original_text}</div>
+                      {/* Issue#375 run5 残留②（复验 §3）：「为什么没打」判定理由可见——
+                          与 batch 线 batch-step4-agent-review 同口径：一行小字折叠，全文进 title。 */}
+                      {item.note ? (
+                        <div
+                          className="truncate text-2xs font-normal text-muted-foreground"
+                          title={item.note}
+                          data-testid={`agent-md-note-${item.id}`}
+                        >
+                          {item.note}
+                        </div>
+                      ) : null}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {getEntityTypeName(item.entity_type)}

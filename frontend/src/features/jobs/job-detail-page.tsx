@@ -34,6 +34,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { InteractionLockOverlay } from '@/components/InteractionLockOverlay';
 import { JobStatusBadge, RedactionStateBadge } from './components/jobs-status-badge';
 import { AgentRunTimeline } from './components/agent-run-timeline';
+import { ambiguousTotalOccurrences } from '@/features/agent-md/lib/agent-md-flow';
 
 type ActionMessage = {
   text: string;
@@ -106,6 +107,11 @@ export function JobDetailPage() {
   // Issue#375 §3 产品内一键还原：供料 item 还原原文（服务端直取映射表+成品 md）。
   const [restoringItemId, setRestoringItemId] = useState<string | null>(null);
   const [restoreItemErr, setRestoreItemErr] = useState<string | null>(null);
+  // Issue#375 run4（验收 C1）：一对多（同实体多形态共用同一化名）无法唯一反推，
+  // 后端 safe 策略显式回报 ambiguous——>0 时在还原按钮旁明示，与 agent-md 入口同口径。
+  const [restoreAmbiguousCount, setRestoreAmbiguousCount] = useState<number | null>(null);
+  // P3b（复验 §5）：ambiguous 按类计数 + 合计出现处数（occurrences 求和）。
+  const [restoreAmbiguousTotal, setRestoreAmbiguousTotal] = useState(0);
   const isFetchingRef = useRef(false);
   const detailRequestSeqRef = useRef(0);
   const dataRef = useRef<JobDetail | null>(null);
@@ -252,6 +258,8 @@ export function JobDetailPage() {
     if (!jobId || restoringItemId) return;
     setRestoringItemId(itemId);
     setRestoreItemErr(null);
+    setRestoreAmbiguousCount(null);
+    setRestoreAmbiguousTotal(0);
     try {
       const r = await restoreJobItem(jobId, itemId);
       const url = URL.createObjectURL(
@@ -262,6 +270,9 @@ export function JobDetailPage() {
       a.download = 'restored.md';
       a.click();
       URL.revokeObjectURL(url);
+      // 验收 C1：一对多未还原必须明示（宁可不还原，不可损坏文本）——静默少还原已定级 P1。
+      setRestoreAmbiguousCount(Array.isArray(r.ambiguous) ? r.ambiguous.length : 0);
+      setRestoreAmbiguousTotal(ambiguousTotalOccurrences(r.ambiguous));
     } catch (e) {
       setRestoreItemErr(localizeErrorMessage(e, 'jobDetail.restoreFailed'));
     } finally {
@@ -544,6 +555,20 @@ export function JobDetailPage() {
                                 data-testid="job-item-restore-error"
                               >
                                 {restoreItemErr}
+                              </span>
+                            )}
+                            {(restoreAmbiguousCount ?? 0) > 0 && (
+                              <span
+                                className="ml-2 inline-block max-w-64 whitespace-normal align-middle text-2xs text-muted-foreground"
+                                data-testid="job-item-restore-ambiguous"
+                              >
+                                {t(
+                                  restoreAmbiguousTotal > 0
+                                    ? 'agentMd.restoreAmbiguousTotal'
+                                    : 'agentMd.restoreAmbiguous',
+                                )
+                                  .replace('{count}', String(restoreAmbiguousCount))
+                                  .replace('{total}', String(restoreAmbiguousTotal))}
                               </span>
                             )}
                           </td>

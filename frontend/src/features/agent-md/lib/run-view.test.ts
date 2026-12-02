@@ -27,6 +27,15 @@ describe('resolveEngine / 引擎分支', () => {
     expect(reversibilityKey('skill')).toBe('agentMd.restoreReversibleSkill');
     expect(reversibilityKey('local')).toBe('agentMd.restoreReversibleLocal');
   });
+
+  // P3a（复验 §1 Minor 首帧闪烁）：engine 只有真实来自后端返回才算「已定」；
+  // 未定（null/垃圾值）时组件不渲染 local 默认文案。
+  it('engineKnown：skill/local 真实返回=true；缺省/垃圾值=false（加载态）', () => {
+    expect(fourStageView({ engine: 'skill' }).engineKnown).toBe(true);
+    expect(fourStageView({ engine: 'local' }).engineKnown).toBe(true);
+    expect(fourStageView({}).engineKnown).toBe(false);
+    expect(fourStageView({ engine: 'bogus' }).engineKnown).toBe(false);
+  });
 });
 
 describe('fourStageView 四段式过程模型（§6.1）', () => {
@@ -55,6 +64,51 @@ describe('fourStageView 四段式过程模型（§6.1）', () => {
     expect(ledger.elapsedOnly).toBe(true);
     expect(v.ledgerActive).toBe(true);
     expect(v.chips.find((c) => c.key === 'package')!.state).toBe('pending');
+  });
+
+  // Issue#375 run5 残留①：skill 线 state 恒 parsing、stage 由 on_progress 逐步推进
+  // （parse→ledger→apply→package）——四段必须按 stage 激活，不能整段卡在「解析进行中」。
+  it('parsing+stage=ledger（skill 判读中）：解析 done，判读 active 且 elapsedOnly', () => {
+    const v = fourStageView({ state: 'parsing', stage: 'ledger', engine: 'skill' });
+    expect(v.chips.find((c) => c.key === 'parse')!.state).toBe('done');
+    const ledger = v.chips.find((c) => c.key === 'ledger')!;
+    expect(ledger.state).toBe('active');
+    expect(ledger.elapsedOnly).toBe(true);
+    expect(v.ledgerActive).toBe(true);
+    expect(v.chips.find((c) => c.key === 'apply')!.state).toBe('pending');
+    expect(v.chips.find((c) => c.key === 'package')!.state).toBe('pending');
+  });
+
+  it('parsing+stage=apply（skill 自检中）：解析/判读 done，自检 active', () => {
+    const v = fourStageView({ state: 'parsing', stage: 'apply', engine: 'skill' });
+    expect(v.chips.find((c) => c.key === 'parse')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'ledger')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'apply')!.state).toBe('active');
+    expect(v.ledgerActive).toBe(false);
+    expect(v.chips.find((c) => c.key === 'package')!.state).toBe('pending');
+  });
+
+  it('parsing+stage=package（skill 出产物中）：前三段 done，出产物 active', () => {
+    const v = fourStageView({ state: 'parsing', stage: 'package', engine: 'skill' });
+    expect(v.chips.find((c) => c.key === 'parse')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'ledger')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'apply')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'package')!.state).toBe('active');
+    expect(v.ledgerActive).toBe(false);
+  });
+
+  it('parsing+stage=parse / 未知 stage（mineru）：解析 active（local 线语义不变）', () => {
+    for (const stage of ['parse', 'mineru', '']) {
+      const v = fourStageView({ state: 'parsing', stage });
+      expect(v.chips.find((c) => c.key === 'parse')!.state).toBe('active');
+      expect(v.ledgerActive).toBe(false);
+    }
+  });
+
+  it('failed：冻结在失败段（skill 线 stage=ledger 失败 → 判读 active，不回卷解析）', () => {
+    const v = fourStageView({ state: 'failed', stage: 'ledger', engine: 'skill' });
+    expect(v.chips.find((c) => c.key === 'parse')!.state).toBe('done');
+    expect(v.chips.find((c) => c.key === 'ledger')!.state).toBe('active');
   });
 
   it('apply 段：skill=pending（等真实轮次事件），local=na（该链无自检步，不冒充）', () => {

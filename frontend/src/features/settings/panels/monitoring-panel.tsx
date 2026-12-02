@@ -86,7 +86,8 @@ function StatusBadge({ status }: { status: ServiceInfo['status'] }) {
 }
 
 function serviceRows(health: ServicesHealth | null): Array<{ key: string; service: ServiceInfo }> {
-  const fallback: Required<ServicesHealth['services']> = {
+  // 三模型服务卡固定行（MinerU 喂料通道不在监控面板展示面，兜底 offline 即可）。
+  const fallback: ServicesHealth['services'] = {
     paddle_ocr: { name: 'PaddleOCR', status: 'offline' },
     has_ner: { name: 'HaS Text', status: 'offline' },
     visual_features: { name: '视觉特征', status: 'offline' },

@@ -36,10 +36,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ARTIFACT_SUFFIX = {"md": ".md", "mapping": ".mapping.json", "retained": ".retained_fields.json"}
-# Issue#375：本线（playground /agent-md 单文件动线）的真实引擎标识。今天该线固定
-# 走旧 NER 链；AGENT_MD_ENGINE flag 只作用于批量线 _run_agent_md。该线换接 skill
-# 引擎时改这里（status 端点随之透出），前端引擎分支文案零改动。
-_LINE_ENGINE = "local"
+# Issue#375 run4：本线（playground /agent-md 单文件动线）已接 skill 引擎——
+# ``AGENT_MD_ENGINE`` flag 双分支作用于本线 Stage1（skill=账本引擎 / local=旧 NER 链），
+# 引擎标识数据源 = 该任务真实引擎（``agent_md_pipeline_service.line_engine``）。
 
 
 async def _prepare_pdf(file_bytes: bytes, password: str | None, stored_path: str) -> None:
@@ -140,11 +139,10 @@ async def status(task_id: str, owner_id: str = Depends(require_auth)):
     Issue#212：`dropped_blocks` 与 `chars` 恒存在（0 / 空 dict 也显式返回），
     使"解析成功但表格全空"这类静默失败可被前端与运维按码取数；`warnings`
     只回前 20 条，`warnings_total` 给全量条数。
-    Issue#375：`engine` 透出**本线真实引擎**——playground /agent-md 线今天固定走
-    旧 NER 链（``AGENT_MD_ENGINE`` flag 只作用于批量线 ``_run_agent_md``），故恒
-    ``local``。引擎分支文案（skill=全可逆 vs local=仅化名可逆）以此为准，**不许**
-    把 flag 值当本线引擎报（会把「全可逆」说给仅化名可逆的线）。该线将来换接
-    skill 引擎时改 ``_LINE_ENGINE`` 事实来源即可，前端分支零改动。
+    Issue#375 run4：`engine` 透出**本线真实引擎**（``line_engine(task)``）——
+    Stage1 分支那一刻的记录为准（skill=账本引擎·全可逆 / local=旧 NER 链·仅化名
+    可逆），重启恢复从 payload 还原；旧任务缺记按历史事实报 ``local``。引擎分支
+    文案（前端）以此为准，**不许**把 flag 值当既有任务引擎报。
     """
     task = _get_owned(task_id, owner_id)
     dropped = task.dropped_blocks or {}
@@ -152,8 +150,8 @@ async def status(task_id: str, owner_id: str = Depends(require_auth)):
         "task_id": task.task_id,
         "state": task.state.value,
         "stage": task.stage,
-        # 本线真实引擎（常量，见 docstring）；该线接 skill 引擎后随事实翻转
-        "engine": _LINE_ENGINE,
+        # 该任务真实引擎（见 pipeline_mod.line_engine）
+        "engine": pipeline_mod.line_engine(task),
         "pages_done": task.pages_done,
         "pages_total": task.pages_total,
         "message": task.message,
@@ -194,7 +192,9 @@ async def confirm(task_id: str, body: dict, owner_id: str = Depends(require_auth
         raise AppError(status_code=409, error_code="TASK_NOT_READY", message="映射表尚未就绪")
     zero_entities = not task.mapping
     acknowledged = body.get("acknowledge_zero_entities") is True
-    if zero_entities and task.entity_types_used and not acknowledged:
+    # Issue#375 run4：skill 任务（ledger 审计区在）0 条目同样闸住——出稿=未脱敏
+    # 原文，不因类型清单为空（skill 不按类型清单跑）而豁免知情确认。
+    if zero_entities and (task.entity_types_used or task.ledger is not None) and not acknowledged:
         raise AppError(
             status_code=409,
             error_code="ZERO_ENTITIES_NOT_ACKNOWLEDGED",
@@ -294,6 +294,49 @@ async def restore_task(task_id: str, owner_id: str = Depends(require_auth)):
         },
     )
     return result
+
+
+@router.get("/agent-md/{task_id}/run-events")
+async def run_events(task_id: str, owner_id: str = Depends(require_auth)):
+    """单文件供料线的 AI 判读过程事件流（Issue#375 run5 残留③：结果页时间线数据源）。
+
+    与批量线 ``GET /jobs/{job}/items/{item}/agent-md/run-events`` 同一契约：
+    **只读白名单事件**（读侧对每条记录重跑 ``validate_event``，被篡改/越权字段的
+    记录整条剥掉并计 ``dropped``——与写入器同一契约的纵深防御），未产生事件 =
+    200 空流（轮询常态）。差异只在：归属走 agent-md 任务 owner（``_get_owned``）；
+    事件句柄 = ``event_task_id(task_id, task_id)``（skill 引擎在单文件线以
+    ``job_id=item_id=task_id`` 写事件）；``engine`` 与 /status 同源
+    （``line_engine(task)``，不猜）。
+    """
+    from app.services.agent_runtime.events import EVENT_SCHEMAS, RunEventStore, validate_event
+    from app.services.agent_runtime.skill_engine import event_task_id
+    from app.services.job_management_service import _summarize_run_events
+
+    task = _get_owned(task_id, owner_id)
+    raw = RunEventStore().read(event_task_id(task_id, task_id))
+    events: list[dict] = []
+    dropped = 0
+    for rec in raw:
+        if not isinstance(rec, dict):
+            dropped += 1
+            continue
+        name = rec.get("event")
+        fields = {k: v for k, v in rec.items() if k not in ("ts", "task_id", "event")}
+        if (
+            not isinstance(name, str)
+            or name not in EVENT_SCHEMAS
+            or validate_event(name, fields) is not None
+        ):
+            dropped += 1
+            continue
+        events.append(rec)
+    return {
+        "task_id": event_task_id(task_id, task_id),
+        "engine": pipeline_mod.line_engine(task),
+        "dropped": dropped,
+        "events": events,
+        "summary": _summarize_run_events(events),
+    }
 
 
 def _get_owned(task_id: str, owner_id: str, *, not_found_message: str = "任务不存在"):

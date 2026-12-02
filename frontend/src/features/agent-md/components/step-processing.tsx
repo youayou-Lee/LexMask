@@ -123,36 +123,50 @@ export function StepProcessing({ status, pollOnce, onError, onFail }: StepProces
       ) : (
         <div className="flex w-full flex-col items-center gap-3 text-center">
           {/* 引擎标识（§4）：skill=全可逆 vs local=仅化名可逆——分支文案的数据源是
-              status.engine（本线真实引擎，后端 status 端点透出） */}
-          <p
-            className="self-center rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground"
-            data-testid="agent-md-engine-label"
-          >
-            {t(engineLabelKey(view.engine))}
-          </p>
+              status.engine（本线真实引擎，后端 status 端点透出）。
+              P3a（复验 §1 Minor）：首轮轮询前 engine 未定 → 渲染加载态，绝不先闪
+              local 默认文案（旧引擎标签 ~2s 后才被真实状态覆盖=首帧闪烁）。 */}
+          {view.engineKnown ? (
+            <p
+              className="self-center rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground"
+              data-testid="agent-md-engine-label"
+            >
+              {t(engineLabelKey(view.engine))}
+            </p>
+          ) : (
+            <p
+              className="self-center text-xs text-muted-foreground"
+              data-testid="agent-md-engine-loading"
+            >
+              {t('agentMd.statusLoading')}
+            </p>
+          )}
           <div className="h-7 w-7 animate-spin rounded-full border-2 border-border border-t-foreground" />
 
-          {/* 四段 chip 行（§6.1）；判读段激活时 chip 内只给已用时长（无分度不伪造） */}
-          <div className="flex w-full max-w-lg flex-wrap items-stretch justify-center gap-2">
-            {view.chips.map((chip) => (
-              <div
-                key={chip.key}
-                className={`flex min-w-28 flex-1 flex-col items-center gap-0.5 rounded-xl border px-3 py-2 text-center ${CHIP_STATE_CLS[chip.state]}`}
-                data-testid={`agent-md-chip-${chip.key}`}
-              >
-                <span className="text-sm font-medium">{t(chip.labelKey)}</span>
-                <span className="text-xs opacity-90">{chipStateText(t, chip)}</span>
-                {chip.key === 'ledger' && view.ledgerActive && (
-                  <span
-                    className="text-xs font-semibold tabular-nums"
-                    data-testid="agent-md-ledger-elapsed"
-                  >
-                    {`${t('agentMd.elapsed')} ${formatElapsed(t, elapsed)}`}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
+          {/* 四段 chip 行（§6.1）；判读段激活时 chip 内只给已用时长（无分度不伪造）。
+              engine 未定时不渲染（标签分支未定=加载态，定稿后一次性渲染）。 */}
+          {view.engineKnown && (
+            <div className="flex w-full max-w-lg flex-wrap items-stretch justify-center gap-2">
+              {view.chips.map((chip) => (
+                <div
+                  key={chip.key}
+                  className={`flex min-w-28 flex-1 flex-col items-center gap-0.5 rounded-xl border px-3 py-2 text-center ${CHIP_STATE_CLS[chip.state]}`}
+                  data-testid={`agent-md-chip-${chip.key}`}
+                >
+                  <span className="text-sm font-medium">{t(chip.labelKey)}</span>
+                  <span className="text-xs opacity-90">{chipStateText(t, chip)}</span>
+                  {chip.key === 'ledger' && view.ledgerActive && (
+                    <span
+                      className="text-xs font-semibold tabular-nums"
+                      data-testid="agent-md-ledger-elapsed"
+                    >
+                      {`${t('agentMd.elapsed')} ${formatElapsed(t, elapsed)}`}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* 活动段的子状态（真实分度才给计数） */}
           {view.chips[0].state === 'active' ? (

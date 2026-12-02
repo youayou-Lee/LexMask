@@ -33,6 +33,11 @@ class MappingItem:
     entity_type: str
     replacement: str
     excluded: bool = False
+    # Issue#375：审计三件套（skill 账本派生草稿随条目携带——「为什么没打」可见性）；
+    # local 旧链草稿缺省中性值，不参与任何分支判断。
+    action: str = ""
+    page: int | None = None
+    note: str = ""
 
 
 @dataclass
@@ -67,5 +72,9 @@ class AgentMdTask:
     dropped_blocks: dict = field(default_factory=dict)
     chars: int = 0  # 选中表示的正文（text/table）字符数
     entity_types_used: list[str] = field(default_factory=list)  # 本任务启用的实体类型
+    # Issue#375 run4（单文件线接 skill 引擎）：
+    engine: str = ""  # Stage1 分支那一刻的真实引擎（skill|local）；旧任务缺记 → 判 local
+    ledger: dict | None = None  # skill 草稿账本审计区（entries 数组）；local 链恒 None
+    run_summary: dict = field(default_factory=dict)  # skill 运行摘要（各步耗时/条目数）；local 链空
     output_file_id: str | None = None
     owner_id: str = "local_user"

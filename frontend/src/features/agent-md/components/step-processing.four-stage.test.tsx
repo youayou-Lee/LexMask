@@ -26,6 +26,34 @@ const BASE: AgentMdStatus = {
   warnings_count: 0,
 };
 
+// P3a：engine 未定（首帧 null / 首轮轮询前）→ 不渲染 local 默认文案，加载态替代。
+describe('StepProcessing 首帧引擎未定（P3a 复验 §1 Minor）', () => {
+  it('status=null：无引擎标签、无四段 chip，出加载态行（不闪旧 local 文案）', () => {
+    render(
+      <StepProcessing
+        status={null}
+        pollOnce={() => new Promise<AgentMdStatus | null>(() => {})}
+        onError={vi.fn()}
+        onFail={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('agent-md-engine-label')).toBeNull();
+    for (const key of ['parse', 'ledger', 'apply', 'package']) {
+      expect(screen.queryByTestId(`agent-md-chip-${key}`)).toBeNull();
+    }
+    expect(screen.getByTestId('agent-md-engine-loading')).toBeTruthy();
+    // 引擎无关的出口提示保留
+    expect(screen.getByTestId('agent-md-leave-ok')).toBeTruthy();
+  });
+
+  it('engine 未定（缺 engine 键）同样不渲染引擎标签与 chip', () => {
+    renderWith({ ...BASE, state: 'parsing', pages_done: 3, pages_total: 8 });
+    expect(screen.queryByTestId('agent-md-engine-label')).toBeNull();
+    expect(screen.queryByTestId('agent-md-chip-parse')).toBeNull();
+    expect(screen.getByTestId('agent-md-engine-loading')).toBeTruthy();
+  });
+});
+
 function renderWith(status: AgentMdStatus) {
   render(
     <StepProcessing
@@ -39,7 +67,7 @@ function renderWith(status: AgentMdStatus) {
 
 describe('StepProcessing 四段 chip（Issue#375 §6.1）', () => {
   it('四段 chip 齐备：解析 active 带「已解析 12/34 页」，其余 pending', () => {
-    renderWith({ ...BASE, state: 'parsing', pages_done: 12, pages_total: 34 });
+    renderWith({ ...BASE, state: 'parsing', pages_done: 12, pages_total: 34, engine: 'local' });
     for (const key of ['parse', 'ledger', 'apply', 'package']) {
       expect(screen.getByTestId(`agent-md-chip-${key}`)).toBeTruthy();
     }
@@ -49,7 +77,14 @@ describe('StepProcessing 四段 chip（Issue#375 §6.1）', () => {
   });
 
   it('判读 active：解析已 done、判读段只给已用时长（无分度不伪造）+ 静默期子状态', () => {
-    renderWith({ ...BASE, state: 'ner_running', stage: 'ner', pages_done: 34, pages_total: 34 });
+    renderWith({
+      ...BASE,
+      state: 'ner_running',
+      stage: 'ner',
+      pages_done: 34,
+      pages_total: 34,
+      engine: 'local',
+    });
     expect(screen.getByTestId('agent-md-chip-parse').textContent).toContain('完成');
     const ledger = screen.getByTestId('agent-md-chip-ledger');
     expect(ledger.textContent).toContain('识别');
@@ -57,6 +92,25 @@ describe('StepProcessing 四段 chip（Issue#375 §6.1）', () => {
     // 静默期子状态：明示「没有中间计数属正常」——不定态条之外的解释性子状态
     expect(screen.getByTestId('agent-md-ledger-silent').textContent).toContain('静默');
     expect(screen.queryByTestId('agent-md-pages-progress')).toBeNull();
+  });
+
+  // Issue#375 run5 残留①（复验 §2 FAIL）：skill 线 state=parsing + stage=ledger
+  // 必须激活判读段并显示已用时长——不能整段卡在「解析进行中 / 正在读取文档」。
+  it('skill 判读中（state=parsing, stage=ledger）：解析 chip=完成，判读 chip=进行中+已用时长', () => {
+    renderWith({ ...BASE, state: 'parsing', stage: 'ledger', engine: 'skill' });
+    expect(screen.getByTestId('agent-md-chip-parse').textContent).toContain('完成');
+    const ledger = screen.getByTestId('agent-md-chip-ledger');
+    expect(ledger.textContent).toContain('判读');
+    expect(ledger.textContent).toContain('进行中');
+    expect(ledger.textContent).toMatch(/已用.*秒/);
+    expect(screen.getByTestId('agent-md-ledger-elapsed')).toBeTruthy();
+    // 判读激活的主子状态 + 静默期子状态在位；解析的页级子状态退场
+    expect(screen.getByTestId('agent-md-ledger-silent').textContent).toContain('静默');
+    expect(screen.queryByTestId('agent-md-pages-progress')).toBeNull();
+    expect(screen.queryByTestId('agent-md-reading-doc')).toBeNull();
+    // 后面的段不许抢跑
+    expect(screen.getByTestId('agent-md-chip-apply').textContent).toContain('等待');
+    expect(screen.getByTestId('agent-md-chip-package').textContent).toContain('等待');
   });
 
   it('engine=local：自检段显示「不适用」（该链无此步，不冒充做过），引擎标签=仅化名可逆', () => {

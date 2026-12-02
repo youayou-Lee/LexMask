@@ -31,6 +31,8 @@ export interface RunChip {
 
 export interface FourStageView {
   engine: EngineKind;
+  /** engine 是否真实来自后端返回（P3a：未定=加载态，不渲染 local 默认文案） */
+  engineKnown: boolean;
   chips: RunChip[];
   /** 判读段激活（静默期子状态挂在processing页的这个窗口） */
   ledgerActive: boolean;
@@ -68,6 +70,22 @@ function intOrNull(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+/** skill 线 stage 字面量 → 段状态（run5 残留①：state 恒 parsing，stage 由
+ * on_progress 逐步推进 parse→ledger→apply→package——四段必须跟着 stage 走，
+ * 不能整段卡在「解析进行中」）。失败（failed）同表冻结在失败段：不前进不回卷。 */
+function skillStageStates(stage: string): Record<RunStageKey, ChipState> | null {
+  switch (stage) {
+    case 'ledger':
+      return { parse: 'done', ledger: 'active', apply: 'pending', package: 'pending' };
+    case 'apply':
+      return { parse: 'done', ledger: 'done', apply: 'active', package: 'pending' };
+    case 'package':
+      return { parse: 'done', ledger: 'done', apply: 'done', package: 'active' };
+    default:
+      return null; // parse / mineru / 未知 → 落回解析 active
+  }
+}
+
 /** 状态机字面量 → 每段状态。终态判据只用后端真实给出的 state/stage，不插值。 */
 function stageStates(status: RunStatusInput): Record<RunStageKey, ChipState> {
   const state = String(status.state ?? '');
@@ -77,8 +95,12 @@ function stageStates(status: RunStatusInput): Record<RunStageKey, ChipState> {
   if (state === 'ner_running' || String(status.stage ?? '') === 'ner') {
     return { parse: 'done', ledger: 'active', apply: 'pending', package: 'pending' };
   }
-  if (state === 'parsing') {
-    return { parse: 'active', ledger: 'pending', apply: 'pending', package: 'pending' };
+  if (state === 'parsing' || state === 'failed') {
+    const byStage = skillStageStates(String(status.stage ?? ''));
+    if (byStage) return byStage;
+    if (state === 'parsing') {
+      return { parse: 'active', ledger: 'pending', apply: 'pending', package: 'pending' };
+    }
   }
   // failed / 未知：冻结在解析段进行中（失败卡另出），不前进不回卷
   return { parse: 'active', ledger: 'pending', apply: 'pending', package: 'pending' };
@@ -86,6 +108,9 @@ function stageStates(status: RunStatusInput): Record<RunStageKey, ChipState> {
 
 export function fourStageView(status: RunStatusInput): FourStageView {
   const engine = resolveEngine(status.engine);
+  // P3a：只有后端真实返回 skill/local 才算引擎已定；未定=加载态（组件不渲染
+  // local 默认文案，避免首轮轮询前闪现旧引擎标签）。
+  const engineKnown = status.engine === 'skill' || status.engine === 'local';
   const s = stageStates(status);
   const chips: RunChip[] = [
     {
@@ -105,7 +130,7 @@ export function fourStageView(status: RunStatusInput): FourStageView {
     { key: 'apply', labelKey: STAGE_LABEL_KEYS.apply[engine], state: engine === 'local' ? 'na' : s.apply },
     { key: 'package', labelKey: STAGE_LABEL_KEYS.package[engine], state: s.package },
   ];
-  return { engine, chips, ledgerActive: s.ledger === 'active' };
+  return { engine, engineKnown, chips, ledgerActive: s.ledger === 'active' };
 }
 
 // ---------------------------------------------------------------------------

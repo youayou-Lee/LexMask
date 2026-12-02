@@ -749,12 +749,28 @@ export function getAgentMdRunEvents(jobId: string, itemId: string): Promise<Agen
   ).then(normalizeRunEventsResponse);
 }
 
+/**
+ * 单文件供料线的 AI 判读过程事件流（Issue#375 run5 残留③：结果页时间线数据源）。
+ * `GET /agent-md/{id}/run-events` 与批量线同一响应契约（同一归一/白名单），按
+ * agent-md 任务 id 直读（单文件任务不在 jobs 表，任务详情路由不可达）。
+ */
+export function getAgentMdTaskRunEvents(taskId: string): Promise<AgentRunEventsResponse> {
+  return get<unknown>(
+    `/agent-md/${encodeURIComponent(taskId)}/run-events`,
+  ).then(normalizeRunEventsResponse);
+}
+
 /** GET /jobs/{id}/items/{id}/restore 返回体（Issue#375 §3 产品内一键还原）。 */
 export interface JobItemRestoreResultDto {
   restored_md: string;
   restored_count: number;
   engine: string;
-  ambiguous?: string[];
+  /**
+   * 一对多显式回报（Issue#375 run4 验收 C1）：同一替换值对应多个原文（同实体多
+   * 形态）无法唯一反推——safe 策略按原样保留并逐项列候选；前端据此出「N 处一对多
+   * 未还原」提示（与 agent-md 还原入口同口径）。
+   */
+  ambiguous?: { key: string; candidates?: string[]; occurrences?: number }[];
   unknown?: string[];
 }
 

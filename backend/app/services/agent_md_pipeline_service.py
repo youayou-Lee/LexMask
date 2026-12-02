@@ -73,6 +73,46 @@ def _body_chars(segs: list[Seg]) -> int:
 
 logger = logging.getLogger(__name__)
 
+# Issue#375：引擎常量（与 app.core.agent_md_runtime 同值；此处独立定义避免导入环）
+ENGINE_SKILL = "skill"
+ENGINE_LOCAL = "local"
+
+
+def line_engine(task: "AgentMdTask | None") -> str:
+    """该任务所在供料线的**真实引擎**（Issue#375 run4 单文件线接线后的数据源）。
+
+    判据真相优先级：
+      1. Stage1 分支那一刻的记录（``task.engine``）——链路在开工瞬间即已确定，
+        此后 flag 变化不改变既有任务归属；
+      2. 草稿形状（``ledger`` 审计区在 = skill 产物）——重启恢复路径；
+      3. 缺记（旧数据）→ ``local``（历史事实：旧代码只有 local 链）。
+
+    **不读 flag**——把 flag 值报给实际走旧链的任务，会把「全可逆」承诺说给
+    仅化名可逆的产物（验收 A1 教训）。status 端点据此透出 ``engine``。
+    """
+    engine = str(getattr(task, "engine", "") or "").strip()
+    if engine in (ENGINE_SKILL, ENGINE_LOCAL):
+        return engine
+    ledger = getattr(task, "ledger", None)
+    if isinstance(ledger, dict) and isinstance(ledger.get("entries"), list):
+        return ENGINE_SKILL
+    return ENGINE_LOCAL
+
+
+def _skill_failure_message(exc: BaseException) -> str:
+    """skill 分支失败消息：机读码前缀（失败三段式卡按 ``CODE: …`` 前缀取码），人话随后。"""
+    from app.services.agent_runtime.scheduler import AgentRuntimeError
+    from app.services.redact_skill.ledger import LedgerError
+    from app.services.redact_skill.parse import ParseError
+
+    if isinstance(exc, AgentRuntimeError):
+        return f"{exc.code}: {exc}"
+    if isinstance(exc, ParseError):
+        return f"PARSE_EXIT_{exc.exit_code}: {exc}"
+    if isinstance(exc, LedgerError):
+        return f"APPLY_LEDGER_REJECTED: {exc}"
+    return f"{type(exc).__name__}: {exc}"
+
 
 class AgentMdPipelineService:
     """喂Agent模式管线：解析（MinerU）→ NER → 映射草稿 → 确认 → 出稿落盘。"""
@@ -143,6 +183,11 @@ class AgentMdPipelineService:
                 task.message = "task not ready"
                 self._persist_meta(task)
                 return task
+            # Issue#375 run4：skill 草稿（ledger 审计区在）改走账本重跑渲染——
+            # 与批量线 commit 分流同判据（按草稿形状，不按 flag）；**绝不**走下方
+            # 占位符渲染链（映射值不是占位符，模型改文面不存在）。
+            if task.ledger is not None:
+                return self._confirm_skill(task, decisions)
             apply_decisions(task.mapping, decisions)
             # Issue#248：结构保全主路径——替换应用在 zip 官方结构化 md 上；
             # md 缺失回落拍平重建（legacy render_outputs，显式 warning 不静默）。
@@ -218,6 +263,66 @@ class AgentMdPipelineService:
         return self._run_sync(self.confirm(task_id, decisions))
 
     # ---- 内部 ----
+    def _confirm_skill(self, task: AgentMdTask, decisions: list[dict]) -> AgentMdTask:
+        """skill 草稿确认渲染（Issue#375 run4）：改判 = 修订账本 → 重跑 apply_ledger。
+
+        与批量线 ``commit_agent_md_item`` 的 skill 分流完全同引擎（``commit_skill_ledger_item``）：
+        先算后写（apply_ledger 校验不过零产物、任务 FAILED 带机读码）；产物三件套落
+        OUTPUT_DIR，``_映射表_*.json`` 落映射表 v2（``engine: "skill"``），file_store
+        登记 ``vl_md_meta.engine="skill"``（还原 v2 路由用）。
+        """
+        from app.services.agent_runtime.skill_engine import commit_skill_ledger_item
+
+        file_info = {
+            "file_id": task.task_id,
+            "file_path": task.file_path,
+            "filename": task.filename,
+            "original_filename": task.filename,
+            "owner_id": task.owner_id,
+            "agent_md_draft": {
+                "carrier": "mineru",
+                "structured_md": task.structured_md,
+                "segs": [],
+                "entities": [],
+                "mapping": [asdict(m) for m in task.mapping],
+                "ledger": task.ledger,
+                "run_summary": dict(task.run_summary or {}),
+            },
+        }
+        try:
+            patch = commit_skill_ledger_item(file_info, list(decisions or []), None)
+        except Exception as exc:  # noqa: BLE001 —— LedgerError/ValueError 等校验面：显式失败，零半成品
+            task.state = TaskState.FAILED
+            task.message = _skill_failure_message(exc)
+            self._persist_meta(task)
+            return task
+        # 两阶段提交（同 local 路径）：先落 output_file_id → 写登记 → completed
+        output_file_id = task.output_file_id or str(uuid.uuid4())
+        task.output_file_id = output_file_id
+        self._persist_output_pending(task)
+        meta = patch.get("vl_md_meta") if isinstance(patch.get("vl_md_meta"), dict) else {}
+        fms.file_store[output_file_id] = {
+            "file_id": output_file_id,
+            "filename": str(patch.get("original_filename") or ""),
+            "original_filename": str(patch.get("original_filename") or ""),
+            "output_path": str(patch.get("output_path") or ""),
+            "owner_id": task.owner_id,
+            "file_type": FileType.TXT.value,
+            "upload_source": "agent_md",
+            "agent_md_task_id": task.task_id,
+            "created_at": datetime.now().isoformat(),
+            "vl_md_meta": {
+                "mapping_path": str(meta.get("mapping_path") or ""),
+                "retained_path": str(meta.get("retained_path") or ""),
+                "engine": str(meta.get("engine") or ENGINE_SKILL),
+                "carrier": str(meta.get("carrier") or "mineru"),
+            },
+        }
+        task.state = TaskState.COMPLETED
+        task.stage = ""
+        self._persist_completed(task)
+        return task
+
     def _register(self, file_path: str, filename: str, owner_id: str) -> AgentMdTask:
         task = AgentMdTask(
             task_id=str(uuid.uuid4()), state=TaskState.PARSING,
@@ -280,6 +385,11 @@ class AgentMdPipelineService:
             "dropped_blocks": dict(task.dropped_blocks or {}),
             "chars": int(task.chars or 0),
             "entity_types_used": list(task.entity_types_used or []),
+            # Issue#375 run4：skill 引擎审计区（旧 payload 缺键 → 中性缺省，版本不变——
+            # 旧形状严格为新增可选键，双向兼容）
+            "ledger": task.ledger,
+            "run_summary": dict(task.run_summary or {}),
+            "engine": str(task.engine or ""),
         }
 
     def _restore_task(self, row: dict) -> AgentMdTask | None:
@@ -320,6 +430,9 @@ class AgentMdPipelineService:
                 task.dropped_blocks = payload["dropped_blocks"]
                 task.chars = payload["chars"]
                 task.entity_types_used = payload["entity_types_used"]
+                task.ledger = payload["ledger"]
+                task.run_summary = payload["run_summary"]
+                task.engine = payload["engine"]
         if state == TaskState.MAPPING_READY:
             self._heal_pending_output(task)
         self._tasks[task.task_id] = task
@@ -367,6 +480,11 @@ class AgentMdPipelineService:
             logger.error("agent_md task %s payload schema unsupported", row.get("task_id"))
             return None
         try:
+            ledger = data.get("ledger")
+            # 草稿形状判据（is_skill_draft 同款）：非 dict / entries 非数组一律按无账本
+            # 处理（旧 payload / 损坏 payload 都落 local 归属，不猜 skill）。
+            if not (isinstance(ledger, dict) and isinstance(ledger.get("entries"), list)):
+                ledger = None
             return {
                 "segs": [Seg(**x) for x in data.get("segs") or []],
                 "entities": [Entity.model_validate(x) for x in data.get("entities") or []],
@@ -376,6 +494,9 @@ class AgentMdPipelineService:
                 "dropped_blocks": dict(data.get("dropped_blocks") or {}),
                 "chars": int(data.get("chars") or 0),
                 "entity_types_used": [str(t) for t in data.get("entity_types_used") or []],
+                "ledger": ledger,
+                "run_summary": dict(data.get("run_summary") or {}),
+                "engine": str(data.get("engine") or ""),
             }
         except (TypeError, ValueError, KeyError):
             logger.error("agent_md task %s payload shape invalid", row.get("task_id"), exc_info=True)
@@ -388,7 +509,18 @@ class AgentMdPipelineService:
         return self._sync_loop.run_until_complete(coro)
 
     async def _run_stage1(self, task: AgentMdTask) -> AgentMdTask:
-        """Stage1：读文件→MinerU 解析（全局串行锁）→清洗→NER→映射草稿。"""
+        """Stage1：读文件→MinerU 解析（全局串行锁）→清洗→NER→映射草稿。
+
+        Issue#375 run4：``AGENT_MD_ENGINE=skill``（默认）走 skill 引擎（与批量线
+        ``_run_agent_md`` 同引擎同契约，见 :meth:`_run_stage1_skill`）；``local``
+        走下方旧 NER 链（**字节级不动**，对照/救火用）。
+        """
+        from app.core.agent_md_runtime import resolve_agent_md_engine
+
+        engine_now = resolve_agent_md_engine()
+        if engine_now == ENGINE_SKILL:
+            return await self._run_stage1_skill(task)
+        task.engine = engine_now  # 分支即记录真实引擎（此行之外 local 链字节级不动）
         # 评审 rider：Stage1 进行中（等锁/解析/NER 的任一 await 窗口）confirm 都会把
         # 任务判 FAILED（"task not ready"）——此后状态机不得再推进（复活会导致迟到
         # 的 confirm 绕过就绪校验出稿）。was_failed 覆盖等锁窗口被 line 内
@@ -469,6 +601,87 @@ class AgentMdPipelineService:
             task.message = f"{type(exc).__name__}: {exc}"
             self._persist_meta(task)
         return task
+
+    async def _run_stage1_skill(self, task: AgentMdTask) -> AgentMdTask:
+        """Stage1 skill 分支（Issue#375 run4）：与批量线 ``_run_agent_md`` 同引擎同契约。
+
+        ``run_skill_engine``（parse → agent 账本 → apply_ledger 全量 fail-closed）
+        → 任务态 = 草稿契约 ``{structured_md, mapping(账本派生), ledger, run_summary,
+        segs: []}``。失败显式 FAILED（机读码前缀，失败三段式卡按 ``CODE: …`` 取码），
+        **不回落 local**（§4/§7-1：自动降级会产出未经本引擎校验的脱敏件）。与
+        local 链共用全局解析锁（旧链 NER 本就在锁内，并发语义不变）；确认在飞时
+        判死语义与 local 链同款（评审 rider）。
+        """
+        from app.services.agent_runtime.skill_engine import run_skill_engine
+
+        was_failed = task.state == TaskState.FAILED
+        try:
+            async with self._lock:
+                if was_failed or task.state == TaskState.FAILED:
+                    return task
+                task.engine = ENGINE_SKILL
+                task.state = TaskState.PARSING
+                task.stage = "parse"
+                self._persist_meta(task)
+
+                def _on_progress(stage: str, done: int, total: int, code: str) -> None:
+                    # 过程面：只透 stage（§6.1 不许插值伪造——页级计数在解析完成后
+                    # 一次性给真实值，解析中途无分度）。判死窗口内不覆写。
+                    if task.state == TaskState.FAILED:
+                        return
+                    task.stage = stage
+
+                file_info = {
+                    "file_id": task.task_id,
+                    "file_path": task.file_path,
+                    "filename": task.filename,
+                    "original_filename": task.filename,
+                    "owner_id": task.owner_id,
+                }
+                draft = await run_skill_engine(
+                    file_info,
+                    job_id=task.task_id,
+                    item_id=task.task_id,
+                    on_progress=_on_progress,
+                )
+                if was_failed or task.state == TaskState.FAILED:
+                    return task  # 判死不得推进（与 local 链同款 rider）
+                self._apply_skill_draft(task, draft)
+                task.state = TaskState.MAPPING_READY
+                self._persist_payload(task)
+        except Exception as exc:  # noqa: BLE001 —— 单任务失败不拖垮服务
+            task.state = TaskState.FAILED
+            task.message = _skill_failure_message(exc)
+            self._persist_meta(task)
+        return task
+
+    def _apply_skill_draft(self, task: AgentMdTask, draft: dict) -> None:
+        """skill 草稿 → 任务态（与批量线 file_store 草稿同一契约形状）。"""
+        task.segs = []
+        task.entities = []
+        task.structured_md = str(draft.get("structured_md") or "")
+        task.mapping = [
+            MappingItem(
+                id=str(m.get("id") or ""),
+                original_text=str(m.get("original_text") or ""),
+                entity_type=str(m.get("entity_type") or ""),
+                replacement=str(m.get("replacement") or ""),
+                excluded=bool(m.get("excluded")),
+                action=str(m.get("action") or ""),
+                page=m.get("page") if isinstance(m.get("page"), int) else None,
+                note=str(m.get("note") or ""),
+            )
+            for m in draft.get("mapping") or []
+            if isinstance(m, dict)
+        ]
+        ledger = draft.get("ledger")
+        task.ledger = ledger if isinstance(ledger, dict) else None
+        task.run_summary = dict(draft.get("run_summary") or {})
+        pages = int(task.run_summary.get("pages") or 0)
+        if pages > 0:
+            task.pages_total = pages
+            task.pages_done = pages
+        task.stage = ""
 
     @staticmethod
     def _choose_representation(result) -> tuple[list[Seg] | None, list[str], CleanStats, str]:

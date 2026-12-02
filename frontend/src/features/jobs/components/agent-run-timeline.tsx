@@ -5,6 +5,7 @@ import { useT } from '@/i18n';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import {
   getAgentMdRunEvents,
+  getAgentMdTaskRunEvents,
   type AgentRunEvent,
   type AgentRunEventsResponse,
 } from '@/services/jobsApi';
@@ -20,8 +21,12 @@ import {
 const POLL_INTERVAL_MS = 2000;
 
 interface AgentRunTimelineProps {
-  jobId: string;
-  itemId: string;
+  /** 批量任务详情：job/item 双 id 读 /jobs/.../run-events（既有通道）。 */
+  jobId?: string;
+  itemId?: string;
+  /** 单文件供料线（Issue#375 run5）：按 agent-md 任务 id 读 /agent-md/{id}/run-events
+   *  （单文件任务不在 jobs 表，任务详情路由不可达——结果页直接挂本组件）。 */
+  taskId?: string;
   /** 任务非终态 = true：2s 轮询事件流；翻 false（终态）收尾再拉一次定帧（回放/审计）。 */
   active: boolean;
 }
@@ -61,7 +66,7 @@ function eventTime(ts: string): string {
  * run_failed → 内嵌失败三段式卡（§4）：发生了什么·机读码→人话 / 你可以做什么·
  * 整卷重跑（从已完成判读继续，不重判）/ 为什么不自动降级——**不设 local 切换入口**。
  */
-export function AgentRunTimeline({ jobId, itemId, active }: AgentRunTimelineProps) {
+export function AgentRunTimeline({ jobId, itemId, taskId, active }: AgentRunTimelineProps) {
   const t = useT();
   const [data, setData] = useState<AgentRunEventsResponse | null>(null);
   const seqRef = useRef(0);
@@ -69,12 +74,14 @@ export function AgentRunTimeline({ jobId, itemId, active }: AgentRunTimelineProp
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
     try {
-      const next = await getAgentMdRunEvents(jobId, itemId);
+      const next = taskId
+        ? await getAgentMdTaskRunEvents(taskId)
+        : await getAgentMdRunEvents(jobId ?? '', itemId ?? '');
       if (seq === seqRef.current) setData(next);
     } catch {
       // 事件流读取失败不打断详情页主内容；保留已有数据（若从未拿到则展示空态）
     }
-  }, [jobId, itemId]);
+  }, [jobId, itemId, taskId]);
 
   // 挂载/换 item → 拉一次（回放首帧）
   useEffect(() => {
