@@ -203,6 +203,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Issue#387：type=gha 构建缓存——层缓存跨 run 复用（backend apt/pip 层、
+      # frontend npm ci 层在 Dockerfile/依赖不变时命中缓存），门禁不降级（仍全量
+      # 构建验证、仍是必需检查）。首轮建缓存，次轮起 backend/frontend 构建显著提速。
+      - uses: docker/setup-buildx-action@v3
+
       # 2026-11-03：docker-build 连续两轮在 Build backend image 卡死 18min+（Dockerfile 未变、
       # 前夜同文件 2.5min 通过）⇒ 定性为 runner 匿名拉 Docker Hub 基础镜像限流/抖动。
       # 显式带重试预拉，命中限流时退避重试；拉到的镜像被 build 直接复用。
@@ -217,7 +222,22 @@ jobs:
           done
 
       - name: Build backend image
-        run: docker build --build-arg APT_MIRROR= -t test-backend -f backend/Dockerfile backend/
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          tags: test-backend
+          build-args: APT_MIRROR=
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Build frontend image
-        run: docker build -t test-frontend -f frontend/Dockerfile frontend/
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          tags: test-frontend
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
