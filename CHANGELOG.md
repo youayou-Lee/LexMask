@@ -3,6 +3,9 @@
 ## 2026-12-02（Issue#385）
 
 - **fix：供料模式生产栈 harness 接线——源卷看图路径 + 任务书入库 + 镜像内置 dsh（#385）**——① `skill_engine` spec 增 `source_path`（取 file_info.file_path），调度器 `_agent_env` 注入 `AGENT_SOURCE_PATH`——harness wrapper 拷源卷进 run 目录，账本官「疑值必看图」（fitz 渲染）在生产链路可用；缺省空 = 不拷贝，看图 fallback `zip_extracted/`（不静默造假，+1 例测试钉住）。② 《账本官任务书》vendor 进 `backend/app/services/redact_skill/docs/`（G4 自查 0 命中），自包含五问判定程序/打法速查/契约要点。③ backend Dockerfile 内置 node 22 + `@deepseek-ai/dsh@0.2.1-rc.2`（账本官 harness，首跑自动建默认 profile）。④ compose 接线文档化：root `.env` 增 `AGENT_MD_AGENT_CMD`（dsh headless wrapper）与 `DEEPSEEK_API_KEY`。
+## 2026-12-02（Issue#387）
+
+- **ci：Docker build verification 提速——type=gha 构建缓存（#387）**——`docker-build` job 改用 `docker/setup-buildx-action` + `docker/build-push-action@v6`（`cache-from/to: type=gha,mode=max`），backend apt/pip 层与 frontend npm ci 层跨 run 缓存复用；Dockerfile/依赖不变时构建从 5–15 分钟降到分钟级。门禁不降级：仍全量构建验证、仍是必需检查；基础镜像预拉重试保留。build-arg 口径不变（`APT_MIRROR=` 空值）。
 
 ## 2026-12-02（Issue#375 run5 复验补接线）
 

@@ -14,7 +14,7 @@ FROM docker.m.daocloud.io/vllm/vllm-openai:v0.21.0
 # opencv 依赖（与官方 china 版一致）
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        libgl1 && \
+        libgl1
 
 # MinerU 4 + torch（复用基底的 vLLM）；pip 走阿里源（pypi 直连在构建环境不可用）
 RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' python-multipart \
