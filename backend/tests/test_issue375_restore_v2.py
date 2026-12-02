@@ -691,3 +691,25 @@ def test_job_item_restore_owner_isolation_real_path(tmp_path, monkeypatch):
         assert resp.json()["engine"] == "skill"
     finally:
         app.dependency_overrides.pop(get_job_store, None)
+
+
+def test_ingest_same_replacement_merges_to_ambiguous():
+    """Issue#392：同替换词多条目（同实体多形态）→ 合并 texts，safe 进 ambiguous。"""
+    from app.services.restore_service import normalize_mapping, restore
+
+    raw = {"items": [
+        {"id": "E012", "original_text": "周志平", "entity_type": "人名",
+         "replacement": "周某4", "excluded": False},
+        {"id": "E013", "original_text": "周磊平", "entity_type": "人名",
+         "replacement": "周某4", "excluded": False},
+    ]}
+    mapping = normalize_mapping(raw)
+    assert mapping.entries["周某4"].texts == ["周志平", "周磊平"]
+
+    result = restore("见周某4与周某4。", mapping, policy="safe")
+    assert result.restored_count == 0
+    assert "周某4" in result.unknown or any(
+        a.get("key") == "周某4" for a in result.ambiguous
+    ), "一对多必须进 ambiguous（原位保留），不得 unknown/误还原"
+    # 原文中 周某4 保留原位（宁可不猜）
+    assert "周某4" in result.restored_text

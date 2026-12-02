@@ -3,6 +3,9 @@
 ## 2026-12-02（Issue#390）
 
 - **fix：backend 镜像 node 20 致 dsh 静默失效——换 node:22-slim 多阶段（#390，#385 验收发现）**——合并版 Dockerfile 走 debian 仓库 nodejs 20，容器内 `dsh --version`/`dsh headless` 均静默 exit 0（宿主 node 22 正常）⇒ 判读段 `AGENT_NO_LEDGER`。修法：`COPY --from=node:22-slim` node+npm，`npm install -g @deepseek-ai/dsh@0.2.1-rc.2`，构建期 `dsh --version` 自检（静默=构建失败 fail-closed）；CI 基础镜像预拉清单加 `node:22-slim`。本地实测：node v22.23.5 + dsh 探针回复正常。
+## 2026-12-02（Issue#392）
+
+- **fix：还原一对多塌成一对一——`_ingest_items_list` 同替换词覆盖致 unknown（#392，#385 主栈验收发现）**——同实体多形态（如「周某4」← 两条不同引文）在映射表 v2 里是同替换词多条目，原实现直接赋值覆盖 ⇒ 一对多塌成一对一；批量线与 agent-md 线共用（run 3 e2e 因账本形态不同侥幸未触发，主栈真样卷实跑暴露 `unknown=['周某4']`）。修法：同替换词已存在时合并 texts（+1 例测试钉住：两形态 → safe 进 ambiguous 原位保留、unknown=0、不误还原）；单条行为不变。
 
 ## 2026-12-02（Issue#385）
 

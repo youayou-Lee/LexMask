@@ -143,10 +143,17 @@ def _ingest_items_list(mapping: Mapping, items: list) -> None:
         if entry.get("excluded"):
             mapping.parse_warnings.append(f"items 条目 {entry.get('id')!r} 为保留项(excluded),未替换无需还原")
             continue
-        mapping.entries[replacement] = MappingEntry(
-            texts=[original],
-            type=str(entry["entity_type"]) if entry.get("entity_type") else None,
-        )
+        # Issue#392：同替换词多条目（同实体多形态）→ 合并 texts，一对多保留；
+        # safe 策略下进 ambiguous 原位保留（宁可不猜），不得覆盖塌成一对一。
+        etype = str(entry["entity_type"]) if entry.get("entity_type") else None
+        existing = mapping.entries.get(replacement)
+        if existing is not None:
+            if original not in existing.texts:
+                existing.texts.append(original)
+            if existing.type is None and etype is not None:
+                existing.type = etype
+            continue
+        mapping.entries[replacement] = MappingEntry(texts=[original], type=etype)
 
 
 def _load_mapping(source: "str | object") -> "tuple[Mapping, dict]":
