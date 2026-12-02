@@ -51,7 +51,7 @@ COPY . .
 COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
- && npm install -g @deepseek-ai/dsh@0.2.1-rc.2 \
+ && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
  && dsh --version
 
 RUN mkdir -p /app/data /app/uploads /app/outputs
