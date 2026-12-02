@@ -39,6 +39,12 @@ SUCCEEDED = "succeeded"
 FAILED = "failed"
 TERMINAL = (SUCCEEDED, FAILED)
 
+# Issue#395 O1 修订（冷评审）：agent_stdout.log 体积上限——--json 流含 thinking/
+# tool_result 原文片段，无界落盘会在 run 目录堆出大文件；超限截断（头部保留，
+# 时间线前段足够定位轮次）。run 目录本身是敏感位置（原文.md/ledger.json 已在），
+# 本日志不新增暴露面，仅继承 run 目录生命周期。
+_AGENT_STDOUT_MAX_BYTES = 16 * 1024 * 1024
+
 
 class AgentRuntimeError(RuntimeError):
     """agent 运行时显式失败（``code`` 为机读码，message 已过 PII 探针）。"""
@@ -214,6 +220,17 @@ class AgentRuntime:
                 timeout=float(spec.get("timeout_sec") or 1800.0),
                 check=False,
             )
+            # Issue#395 O1：agent stdout 落 run 目录 agent_stdout.log——wrapper 用
+            # `dsh headless --json` 时即逐轮 NDJSON 事件流（step_start/step_end），
+            # 离线可解析逐轮时间线；无输出=空文件（不伪造内容）。
+            run_dir = Path(spec.get("run_dir") or ".")
+            try:
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "agent_stdout.log").write_bytes(_cap_stdout(proc.stdout))
+            except OSError as exc:
+                logger.warning("[agent-runtime] task=%s agent_stdout.log 落盘失败: %s",
+                               task_id[:8], type(exc).__name__)
+            _warn_if_not_ndjson(task_id, proc.stdout)
             ms = int((time.perf_counter() - started) * 1000)
             if proc.returncode != 0:
                 self._fail(record, f"AGENT_EXIT_{proc.returncode}",
@@ -237,7 +254,16 @@ class AgentRuntime:
             self._events.append(record["event_key"], "stage_done", stage=stage, entries=count, ms=ms)
             self._events.append(record["event_key"], "run_done", stage=stage, entries=count, ms=ms)
             logger.info("[agent-runtime] task=%s stage=%s entries=%d ms=%d", task_id[:8], stage, count, ms)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            # Issue#395 O1 修订：超时路径也落 agent_stdout.log——TimeoutExpired.stdout
+            # 携带部分输出，O1 的目标场景（长时/超时 run）最需要时间线。
+            run_dir = Path(spec.get("run_dir") or ".")
+            try:
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "agent_stdout.log").write_bytes(_cap_stdout(exc.stdout))
+            except OSError as log_exc:
+                logger.warning("[agent-runtime] task=%s 超时路径 agent_stdout.log 落盘失败: %s",
+                               task_id[:8], type(log_exc).__name__)
             ms = int((time.perf_counter() - started) * 1000)
             self._fail(record, "AGENT_TIMEOUT",
                        f"agent 进程超时（{spec.get('timeout_sec')}s）", stage=stage, ms=ms)
@@ -257,3 +283,45 @@ class AgentRuntime:
         self._events.append(record["event_key"], "run_failed", stage=stage, code=code, ms=ms)
         logger.warning("[agent-runtime] task=%s failed code=%s %s",
                        record["task_id"][:8], code, message)
+
+
+def _cap_stdout(stdout: bytes | None) -> bytes:
+    """Issue#395 O1 修订（冷评审）：stdout 体积上限——超限时按**行边界**截断
+    （保留 cap 内最后一条完整行，不把 JSON 行拦腰截断），尾部追加一行 JSON
+    截断标记（保持 NDJSON 可解析性：标记本身是合法 JSON 行）。
+    无输出=空 bytes（不伪造内容）。"""
+    if not stdout:
+        return b""
+    if len(stdout) <= _AGENT_STDOUT_MAX_BYTES:
+        return stdout
+    head = stdout[:_AGENT_STDOUT_MAX_BYTES]
+    cut = head.rfind(b"\n")
+    kept = head[:cut + 1] if cut >= 0 else b""
+    marker = json.dumps({
+        "type": "status", "phase": "stdout_truncated",
+        "original_bytes": len(stdout), "kept_bytes": len(kept),
+    }, ensure_ascii=False).encode("utf-8") + b"\n"
+    return kept + marker
+
+
+def _warn_if_not_ndjson(task_id: str, stdout: bytes | None) -> None:
+    """Issue#395 O1 修订（冷评审）：逐行检查**全部**非空行——任一行非 JSON 即告警
+    （首行合法、后续混入文本也能抓出）；wrapper 先打 banner 再出 NDJSON 时
+    首行 banner 会告警一次，属预期（banner 确实不是事件流的一部分）。
+    只告警不阻断：判据是 agent 是否产出合法账本，日志形态不影响判定。"""
+    if not stdout:
+        return
+    bad = 0
+    for ln in stdout.splitlines():
+        if not ln.strip():
+            continue
+        try:
+            json.loads(ln)
+        except (ValueError, UnicodeDecodeError):
+            bad += 1
+    if bad:
+        logger.warning(
+            "[agent-runtime] task=%s agent_stdout.log 含 %d 行非 JSON——wrapper 可能未带 "
+            "`dsh headless --json`（Issue#395 O1），下游按 NDJSON 解析会失败",
+            task_id[:8], bad,
+        )

@@ -1,6 +1,22 @@
 # 用户 patch 层（Issue#375 账本官）：默认模型 = 千帆 deepseek-v4.1-flash（Anthropic 兼容端点）。
 # 与宿主 ~/.dsh/profiles/headless/cordis.patch.yml 同口径；容器内由 AGENT_MD_AGENT_CMD --patch 引用。
+#
+# Issue#395 O6（推理参数，dsh 0.2.1-rc.2 实测生效通道）：
+#   * reasoningEffort 回默认档（2026-12-02 产品负责人裁定：质量优先，
+#     不关思维链；关链是判定能力变化，无 patrol 对照证据不上）。
+#   * llm-deepseek.maxTokens: 65536 —— provider 连接级输出上限
+#     （index.js:439 connection.maxTokens → :523 modelInfo.defaultMaxTokens →
+#     :1719 wire max_tokens）。数值上限，替代默认 256e3；留大卷账本余量
+#     （272 条量级账本紧凑 JSON 约 20–30k tokens，32768 会贴线）。
+#   * 采样温度：本版本无配置通道——agent-default-model 仅投影
+#     provider/model/reasoningEffort（index.js:21-25, selection():6-12），
+#     temperature 唯一落地点 llm-deepseek serialize:1723 读 GenerateOptions，
+#     而 loop 构建的请求不带 temperature（call-config.d.ts: loop builds from
+#     logged header）。任务书以提示级确定性要求替代，不谎称采样参数。
 - id: agent-default-model
   config:
     provider: deepseek-official
     model: deepseek-v4.1-flash
+- id: llm-deepseek
+  config:
+    maxTokens: 65536

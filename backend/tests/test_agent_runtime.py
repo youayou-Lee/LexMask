@@ -613,3 +613,275 @@ def test_agent_env_includes_source_path():
     assert env["AGENT_SOURCE_PATH"] == "卷.pdf"
     # 缺省空 = wrapper 不拷贝，看图 fallback zip_extracted（不静默造假）
     assert _agent_env({"ledger_path": "l.json"})["AGENT_SOURCE_PATH"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Issue#395 O1：agent stdout NDJSON 落 run 目录 agent_stdout.log
+# ---------------------------------------------------------------------------
+
+NDJSON_AGENT = '''\
+import json, os, sys
+ledger = {
+    "ledger_version": "1.0",
+    "spec_version": "1.0",
+    "source_file": "卷.pdf",
+    "entries": [],
+}
+path = os.environ["AGENT_LEDGER_PATH"]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(ledger, f, ensure_ascii=False)
+print(json.dumps({"type": "status", "phase": "step_start", "turn": 1, "step": 1}))
+print(json.dumps({"type": "status", "phase": "step_end", "turn": 1, "step": 1}))
+'''
+
+
+def test_agent_stdout_ndjson_written_to_run_dir(tmp_path: Path):
+    """Issue#395 O1：agent stdout（--json NDJSON）落 run 目录 agent_stdout.log，逐行可解析。"""
+    import json as _json
+
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "ndjson_agent.py"
+    agent.write_text(NDJSON_AGENT, encoding="utf-8")
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "md_path": str(run_dir / "原文.md"),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": [sys.executable, str(agent)],
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+
+    log = run_dir / "agent_stdout.log"
+    assert log.is_file(), "agent_stdout.log 必须落 run 目录"
+    lines = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2, f"两条 NDJSON 事件（got {len(lines)}）"
+    events = [_json.loads(ln) for ln in lines]  # 逐行可解析 = NDJSON 契约
+    phases = [e.get("phase") for e in events]
+    assert "step_start" in phases and "step_end" in phases, phases
+
+
+def test_agent_stdout_log_empty_when_no_output(tmp_path: Path):
+    """无 stdout 输出的 agent：agent_stdout.log 为空文件（不伪造内容）。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "silent_agent.py"
+    agent.write_text(
+        "import json, os\n"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        " 'source_file': 'x.pdf', 'entries': []}\n"
+        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n",
+        encoding="utf-8",
+    )
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": [sys.executable, str(agent)],
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+
+    log = run_dir / "agent_stdout.log"
+    assert log.is_file()
+    assert log.read_text(encoding="utf-8") == ""
+
+
+def test_wrapper_json_ndjson_flows_to_agent_stdout_log(tmp_path: Path):
+    """Issue#395 O1（wrapper 形状）：AGENT_MD_AGENT_CMD = bash -c 'exec … --json …'，
+    NDJSON 事件经 wrapper stdout 落 run 目录 agent_stdout.log，逐行可解析。"""
+    import json as _json
+
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "ndjson_agent.py"
+    agent.write_text(NDJSON_AGENT, encoding="utf-8")
+    # 与 e2e.py wrapper_cmd 同构：bash -c，末位 exec（--json 由被包装命令携带）
+    wrapper = ["bash", "-c", f'exec "{sys.executable}" "{agent}" --json']
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "md_path": str(run_dir / "原文.md"),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": wrapper,
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+
+    log = run_dir / "agent_stdout.log"
+    lines = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    events = [_json.loads(ln) for ln in lines]
+    phases = [e.get("phase") for e in events]
+    assert "step_start" in phases and "step_end" in phases, phases
+
+
+def test_agent_profile_patch_declares_effective_reasoning_params():
+    """Issue#395 O6 修订（2026-12-02 产品负责人裁定回默认档）：profile patch 只声明
+    llm-deepseek.maxTokens 数值上限（connection.maxTokens → modelInfo.defaultMaxTokens
+    → wire max_tokens）；reasoningEffort 不写（回默认档，质量优先）；采样温度本版本
+    无配置通道，patch 不写（死配置）。"""
+    from pathlib import Path as _Path
+
+    patch = _Path(__file__).resolve().parents[1] / "app" / "services" / "redact_skill" / "agent-profile-patch.yml"
+    text = patch.read_text(encoding="utf-8")
+    model_block = text.split("id: agent-default-model", 1)[1].split("- id:", 1)[0]
+    assert "reasoningEffort" not in model_block, "reasoningEffort 须回默认档（不声明 off）"
+    provider_block = text.split("id: llm-deepseek", 1)[1]
+    assert "maxTokens: 65536" in provider_block, "llm-deepseek 层须声明 maxTokens 数值上限"
+    # 采样温度无配置通道：patch 的配置行（非注释）不得出现 temperature
+    config_lines = [ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    assert not any("temperature" in ln for ln in config_lines), \
+        "采样温度无配置通道，patch 配置行不写 temperature（死配置）"
+
+
+def test_taskbook_has_no_self_check_step():
+    """Issue#395 O3：任务书无自检步骤（钉住）——改文由程序校验，agent 写完直接结束。"""
+    from pathlib import Path as _Path
+
+    taskbook = (
+        _Path(__file__).resolve().parents[1]
+        / "app" / "services" / "redact_skill" / "docs" / "账本官任务书.md"
+    )
+    text = taskbook.read_text(encoding="utf-8")
+    assert "grep -F -c" not in text, "任务书不得再含 grep -F -c 逐条自检"
+    assert "收尾自检" not in text, "任务书不得再含收尾自检步骤"
+    assert "写完后直接结束，改文由程序校验" in text
+    assert "抽查不构成放行证据" not in text, "悬空措辞（无抽查/自检环节）须删"
+
+
+def test_taskbook_declares_determinism_and_compact_output():
+    """Issue#395 O6 修订：任务书声明判定确定性与紧凑输出（数值预算 65536 tokens）；
+    不再谎称采样温度 0（本版本无配置通道）。"""
+    from pathlib import Path as _Path
+
+    taskbook = (
+        _Path(__file__).resolve().parents[1]
+        / "app" / "services" / "redact_skill" / "docs" / "账本官任务书.md"
+    )
+    text = taskbook.read_text(encoding="utf-8")
+    assert "判定确定性" in text
+    assert "紧凑" in text
+    assert "65536" in text
+    assert "温度 0" not in text, "采样温度无配置通道，任务书不得谎称温度 0 生效"
+
+
+def test_stdout_cap_truncates_and_keeps_ndjson_parsable():
+    """Issue#395 O1 修订（冷评审）：stdout 超体积上限时截断并追加合法 JSON 截断标记，
+    日志整体仍可逐行 json.loads。"""
+    import json as _json
+
+    from app.services.agent_runtime.scheduler import _AGENT_STDOUT_MAX_BYTES, _cap_stdout
+
+    big = b'{"type":"status","phase":"step_start","pad":"' + b"x" * _AGENT_STDOUT_MAX_BYTES + b'"}\n'
+    capped = _cap_stdout(big)
+    assert len(capped) <= _AGENT_STDOUT_MAX_BYTES + 200, "截断后体积受控"
+    lines = [ln for ln in capped.splitlines() if ln.strip()]
+    for ln in lines:  # 每行仍可解析（截断标记是合法 JSON 行）
+        _json.loads(ln)
+    assert any(_json.loads(ln).get("phase") == "stdout_truncated" for ln in lines)
+    # 小输出原样透传（不伪造）
+    assert _cap_stdout(b'{"a":1}\n') == b'{"a":1}\n'
+    assert _cap_stdout(None) == b"" and _cap_stdout(b"") == b""
+
+
+def test_non_ndjson_warning_checks_all_lines(tmp_path: Path, caplog):
+    """Issue#395 O1 修订（冷评审）：非 NDJSON 告警检查全部非空行——
+    首行合法 JSON、后续混入非 JSON 文本也必须告警。"""
+    import logging
+
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "mixed_agent.py"
+    agent.write_text(
+        "import json, os\n"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        " 'source_file': 'x.pdf', 'entries': []}\n"
+        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n"
+        "print(json.dumps({'type': 'status', 'phase': 'step_start'}))\n"
+        "print('dsh: reasoning: trailing plain text')\n",
+        encoding="utf-8",
+    )
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": [sys.executable, str(agent)],
+    })
+    with caplog.at_level(logging.WARNING, logger="app.services.agent_runtime.scheduler"):
+        result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+    assert any("含 1 行非 JSON" in r.message for r in caplog.records), \
+        f"后续混入非 JSON 行必须告警（got {[r.message for r in caplog.records]}）"
+
+
+def test_timeout_path_writes_partial_stdout(tmp_path: Path):
+    """Issue#395 O1 修订：超时路径也落 agent_stdout.log（TimeoutExpired.stdout 部分输出）。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "slow_agent.py"
+    agent.write_text(
+        "import json, os, sys, time\n"
+        "print(json.dumps({'type': 'status', 'phase': 'step_start', 'turn': 1, 'step': 1}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": [sys.executable, str(agent)],
+        "timeout_sec": 2.0,
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "failed"
+    assert result["error"]["code"] == "AGENT_TIMEOUT"
+
+    log = run_dir / "agent_stdout.log"
+    assert log.is_file(), "超时路径也必须落 agent_stdout.log"
+    lines = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert any(json.loads(ln).get("phase") == "step_start" for ln in lines), lines
+
+
+def test_non_ndjson_stdout_logs_warning(tmp_path: Path, caplog):
+    """Issue#395 O1 修订：stdout 非 NDJSON（wrapper 未带 --json）时显式告警，
+    不静默——下游按事件流解析会失败。"""
+    import logging
+
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "text_agent.py"
+    agent.write_text(
+        "import json, os\n"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        " 'source_file': 'x.pdf', 'entries': []}\n"
+        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n"
+        "print('dsh: reasoning: plain text output')\n",
+        encoding="utf-8",
+    )
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": [sys.executable, str(agent)],
+    })
+    with caplog.at_level(logging.WARNING, logger="app.services.agent_runtime.scheduler"):
+        result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+
+    log = run_dir / "agent_stdout.log"
+    assert "plain text output" in log.read_text(encoding="utf-8"), "日志原样落盘（不篡改）"
+    assert any("含 1 行非 JSON" in r.message for r in caplog.records), \
+        f"非 NDJSON 必须告警（got {[r.message for r in caplog.records]}）"
