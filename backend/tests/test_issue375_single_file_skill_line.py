@@ -376,8 +376,8 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
     agent = tmp_path / "pair_agent.py"
     agent.write_text(
         "import json, os\n"
-        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as f:\n"
-        f"    json.dump({json.dumps(ambiguous_ledger, ensure_ascii=False)}, f, ensure_ascii=False)\n",
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as f1:\n"
+        f"    json.dump({json.dumps(ambiguous_ledger, ensure_ascii=False)}, f1, ensure_ascii=False)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(parse_mod, "parse_file", _parse)
