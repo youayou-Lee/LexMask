@@ -99,6 +99,8 @@ def _agent_env(spec: dict[str, Any]) -> dict[str, str]:
     env["AGENT_RUN_DIR"] = str(spec.get("run_dir") or "")
     env["AGENT_SPEC_VERSION"] = str(spec.get("spec_version") or "")
     env["AGENT_PAGES"] = str(spec.get("pages") or 0)
+    # Issue#385：源卷路径（疑值看图渲染源；缺省空 = wrapper 不拷贝，看图 fallback zip_extracted）
+    env["AGENT_SOURCE_PATH"] = str(spec.get("source_path") or "")
     return env
 
 
