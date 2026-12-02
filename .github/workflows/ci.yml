@@ -213,7 +213,7 @@ jobs:
       # 显式带重试预拉，命中限流时退避重试；拉到的镜像被 build 直接复用。
       - name: Pull base images (retry)
         run: |
-          for img in python:3.11-slim node:24-alpine; do
+          for img in python:3.11-slim node:24-alpine node:22-slim; do
             for i in 1 2 3 4 5; do
               if docker pull "$img"; then break; fi
               if [ "$i" = 5 ]; then echo "::error::docker pull $img failed after 5 attempts"; exit 1; fi

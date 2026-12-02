@@ -44,12 +44,14 @@ RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
 
 COPY . .
 
-# Issue#385: node + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
+# Issue#385/390: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
 # 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
-# node 走 debian 仓库（CI 构建容器出网受限，nodejs.org 不可达）。
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
- && rm -rf /var/lib/apt/lists/* \
- && npm install -g @deepseek-ai/dsh@0.2.1-rc.2 \
+# node 走 node:22-slim 多阶段拷贝（debian 仓库 nodejs 20 致 dsh 静默失效，#390；
+# nodejs.org tarball 在 CI 构建容器不可达）。
+COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
  && dsh --version
 
 RUN mkdir -p /app/data /app/uploads /app/outputs
