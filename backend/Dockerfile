@@ -44,10 +44,11 @@ RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
 
 COPY . .
 
-# Issue#385: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
+# Issue#385: node + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
 # 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
-RUN curl -fsSL https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-x64.tar.xz \
-      | tar -xJ -C /usr/local --strip-components=1 \
+# node 走 debian 仓库（CI 构建容器出网受限，nodejs.org 不可达）。
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
+ && rm -rf /var/lib/apt/lists/* \
  && npm install -g @deepseek-ai/dsh@0.2.1-rc.2 \
  && dsh --version
 
