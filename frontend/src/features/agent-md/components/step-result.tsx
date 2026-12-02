@@ -8,7 +8,12 @@ import { authFetch } from '@/services/api-client';
 import { Button } from '@/components/ui/button';
 import { triggerDownload } from '@/features/playground/utils';
 import { ACTIVE_TASK_KEY } from '../agent-md-page';
+import {
+  ambiguousTotalOccurrences,
+  restoreAmbiguousKey,
+} from '../lib/agent-md-flow';
 import { engineLabelKey, resolveEngine, reversibilityKey } from '../lib/run-view';
+import { AgentRunTimeline } from '@/features/jobs/components/agent-run-timeline';
 
 /** GET /agent-md/{id}/artifacts/retained 的字段条目（agent_md_replace.retained_json）。 */
 interface RetainedField {
@@ -111,6 +116,12 @@ export function StepResult({ taskId, onNewUpload, engine }: StepResultProps) {
   return (
     <section className="flex flex-col gap-4" data-testid="agent-md-step-result">
       <h2 className="text-lg font-semibold tracking-tight">{t('agentMd.resultTitle')}</h2>
+
+      {/* Issue#375 run5 残留③（复验 §6）：单文件线的 run 时间线入口——盯进度+回放
+          两用（结果页=终态，回放定帧一次）。数据通道 = GET /agent-md/{id}/run-events
+          （与批量任务详情时间线同一组件同一响应契约）。任务中心「已完成」行的
+          「打开结果」深链落到本页，即过程回放入口。 */}
+      <AgentRunTimeline taskId={taskId} active={false} />
 
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => void copyMd()} disabled={md == null} data-testid="agent-md-copy">
@@ -281,7 +292,11 @@ export function StepResult({ taskId, onNewUpload, engine }: StepResultProps) {
             </pre>
             {restored.ambiguous.length > 0 && (
               <p className="text-xs text-muted-foreground" data-testid="agent-md-restore-ambiguous">
-                {t('agentMd.restoreAmbiguous').replace('{count}', String(restored.ambiguous.length))}
+                {/* P3b（复验 §5）：ambiguous 按 key 去重，length 是类数——文案写明口径，
+                    occurrences 在位时同时给合计出现处数（键选择见 agent-md-flow）。 */}
+                {t(restoreAmbiguousKey(restored.ambiguous))
+                  .replace('{count}', String(restored.ambiguous.length))
+                  .replace('{total}', String(ambiguousTotalOccurrences(restored.ambiguous)))}
               </p>
             )}
             {restored.unknown.length > 0 && (

@@ -62,3 +62,31 @@ export function buildDecisions(items: MappingItemDto[], edits: ItemEdits): Decis
       };
     });
 }
+
+// ---------------------------------------------------------------------------
+// P3b（复验 §5）：还原一对多提示的计数口径。ambiguous 列表按 key 去重
+// （restore_service 评审 M2），`ambiguous.length` 是「类数」不是出现处数——
+// occurrences 在位时文案同时给出合计出现处数；旧载荷缺 occurrences 不编造合计。
+// ---------------------------------------------------------------------------
+
+export interface AmbiguousEntry {
+  key: string;
+  candidates?: string[];
+  occurrences?: number;
+}
+
+/** 合计出现处数（occurrences 非法/缺省按 0，不猜）。 */
+export function ambiguousTotalOccurrences(ambiguous: AmbiguousEntry[] | null | undefined): number {
+  if (!Array.isArray(ambiguous)) return 0;
+  return ambiguous.reduce(
+    (sum, a) => sum + (typeof a?.occurrences === 'number' && a.occurrences > 0 ? a.occurrences : 0),
+    0,
+  );
+}
+
+/** 文案键：occurrences 在位 → 带合计键；否则基础键（只写「按类计」口径）。 */
+export function restoreAmbiguousKey(ambiguous: AmbiguousEntry[] | null | undefined): string {
+  return ambiguousTotalOccurrences(ambiguous) > 0
+    ? 'agentMd.restoreAmbiguousTotal'
+    : 'agentMd.restoreAmbiguous';
+}

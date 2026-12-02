@@ -32,6 +32,12 @@ export interface ServicesHealth {
     paddle_ocr: ServiceInfo;
     has_ner: ServiceInfo;
     visual_features: ServiceInfo;
+    /**
+     * MinerU 喂料通道（后端 /health/services 自 Issue#217 PR③ 已透出）。
+     * 可选：旧后端/手工夹具可能缺键——normalizeHealthPayload 归一化时给显式
+     * offline 兜底；供料（agent）就绪闸（batch-mode-readiness）据此判断。
+     */
+    mineru?: ServiceInfo;
   };
 }
 
@@ -54,6 +60,7 @@ function buildServiceFallbacks(): Required<ServicesHealth['services']> {
     paddle_ocr: { name: 'PaddleOCR', status: 'offline' },
     has_ner: { name: 'HaS Text', status: 'offline' },
     visual_features: { name: t('health.serviceName.visualFeatures'), status: 'offline' },
+    mineru: { name: 'MinerU', status: 'offline' },
   };
 }
 
@@ -164,6 +171,12 @@ export function normalizeHealthPayload(value: unknown): ServicesHealth {
     visual_features: normalizeService(
       (services as Partial<ServicesHealth['services']>).visual_features,
       serviceFallbacks.visual_features,
+    ),
+    // Issue#375 run4：MinerU 喂料通道归一化（缺键显式 offline，不猜在线——
+    // 供料 agent 就绪闸的数据源）。不并入 all_online：全局横幅语义不变。
+    mineru: normalizeService(
+      (services as Partial<ServicesHealth['services']>).mineru,
+      serviceFallbacks.mineru,
     ),
   };
 

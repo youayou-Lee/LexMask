@@ -59,6 +59,20 @@ def _entities():
     ]
 
 
+@pytest.fixture(autouse=True)
+def _local_engine(monkeypatch, tmp_path):
+    """本文件测旧 NER 链（Issue#375 run4 起单文件线默认 skill，须显式钉 local）。
+
+    DATA_DIR 同步隔离：防 resolve_agent_md_engine 读到开发机 data/agent_md_engine.json
+    运行时覆盖（其优先级高于 env），也防 skill 分支把 run 目录写进真实仓 data/。
+    """
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_MD_ENGINE", "local")
+    monkeypatch.setattr(_settings, "AGENT_MD_ENGINE", "local", raising=False)
+
+
 def test_structured_render_preserves_tables_and_replaces_values():
     md, mapping_json, retained = render_outputs_on_structure(
         STRUCTURED_MD, SEGS, _entities(), _mapping())

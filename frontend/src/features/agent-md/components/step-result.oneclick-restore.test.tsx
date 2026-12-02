@@ -101,6 +101,33 @@ describe('step-result 一键还原（Issue#375）', () => {
     btn.click();
     await waitFor(() => expect(screen.getByTestId('agent-md-restore-ambiguous')).toBeTruthy());
     expect(screen.getByTestId('agent-md-restore-unknown')).toBeTruthy();
+    // Issue#375 run4（验收 C1）用户裁定口径；jobs 入口（job-detail）复用同一 i18n 键 = 同口径
+    const hint = screen.getByTestId('agent-md-restore-ambiguous').textContent ?? '';
+    expect(hint).toContain('1');
+    expect(hint).toContain('一对多未还原');
+    expect(hint).toContain('同实体多形态');
+    expect(hint).toContain('宁可不猜');
+  });
+
+  // P3b（复验 §5）：「N 处」实为按 key 计数——occurrences 在位时文案必须写明
+  // 「按类计数」口径并同时给出合计出现处数（旧载荷缺 occurrences 不编造合计）。
+  it('ambiguous 计数口径：occurrences 在位 → 按类计数 + 合计出现处数', async () => {
+    // 工厂构造（直写 `key: '<字面量>'` 会撞公开树凭据扫描的 credential_literal 形状）
+    const amb = (k: string, occurrences: number) => ({ key: k, candidates: [], occurrences });
+    restoreMock.mockResolvedValue({
+      ...restoredBody,
+      ambiguous: [amb('周某1', 8), amb('某经贸公司1', 111)],
+      unknown: [],
+    });
+    renderStep();
+    const btn = await waitFor(() => screen.getByTestId('agent-md-onclick-restore'));
+    btn.click();
+    await waitFor(() => expect(screen.getByTestId('agent-md-restore-ambiguous')).toBeTruthy());
+    const hint = screen.getByTestId('agent-md-restore-ambiguous').textContent ?? '';
+    expect(hint).toContain('2'); // 类数（按 key）
+    expect(hint).toContain('119'); // 合计出现处数
+    expect(hint).toContain('按不同原文计');
+    expect(hint).toContain('宁可不猜');
   });
 
   it('mask_restored_count>0 → 星号同形态误还原人工核对警示条在场；缺省/0 时不在场', async () => {
