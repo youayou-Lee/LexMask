@@ -1,0 +1,6 @@
+# 用户 patch 层（Issue#375 账本官）：默认模型 = 千帆 deepseek-v4.1-flash（Anthropic 兼容端点）。
+# 与宿主 ~/.dsh/profiles/headless/cordis.patch.yml 同口径；容器内由 AGENT_MD_AGENT_CMD --patch 引用。
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-v4.1-flash
