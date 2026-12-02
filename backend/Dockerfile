@@ -44,6 +44,13 @@ RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
 
 COPY . .
 
+# Issue#385: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
+# 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
+RUN curl -fsSL https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-x64.tar.xz \
+      | tar -xJ -C /usr/local --strip-components=1 \
+ && npm install -g @deepseek-ai/dsh@0.2.1-rc.2 \
+ && dsh --version
+
 RUN mkdir -p /app/data /app/uploads /app/outputs
 
 RUN adduser --disabled-password --gecos '' appuser && \

@@ -268,6 +268,8 @@ async def run_skill_engine(
     spec = {
         "run_dir": str(run_dir),
         "md_path": str(run_dir / "原文.md"),
+        # Issue#385：源卷路径注入（疑值看图 fitz 渲染源；harness wrapper 拷进 run 目录）
+        "source_path": str(src),
         "ledger_path": str(ledger_path),
         "spec_version": str(summary.get("spec_version") or "1.0"),
         "pages": pages,

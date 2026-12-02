@@ -603,3 +603,13 @@ def test_engine_api_rejects_junk_value(monkeypatch, tmp_path: Path):
     resp = client.put("/api/v1/agent-md-engine", headers=_engine_headers("super_admin"),
                       json={"engine": "bogus"})
     assert resp.status_code == 422
+
+
+def test_agent_env_includes_source_path():
+    """Issue#385：源卷路径注入 AGENT_SOURCE_PATH（疑值看图渲染源）。"""
+    from app.services.agent_runtime.scheduler import _agent_env
+
+    env = _agent_env({"ledger_path": "/tmp/l.json", "source_path": "/data/卷.pdf"})
+    assert env["AGENT_SOURCE_PATH"] == "/data/卷.pdf"
+    # 缺省空 = wrapper 不拷贝，看图 fallback zip_extracted（不静默造假）
+    assert _agent_env({"ledger_path": "/tmp/l.json"})["AGENT_SOURCE_PATH"] == ""
