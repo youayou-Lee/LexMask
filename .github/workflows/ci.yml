@@ -239,10 +239,12 @@ jobs:
           context: backend
           file: backend/Dockerfile
           tags: test-backend
-          build-args: APT_MIRROR=
+          build-args: |
+            APT_MIRROR=
+            PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
 
   docker-build-frontend:
     name: Docker build verification (frontend)
@@ -285,5 +287,5 @@ jobs:
           file: frontend/Dockerfile
           tags: test-frontend
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
