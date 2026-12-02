@@ -6,6 +6,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Issue#385/390: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
+# 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
+# node 走 node:22-slim 多阶段拷贝（debian 仓库 nodejs 20 致 dsh 静默失效，#390；
+# nodejs.org tarball 在 CI 构建容器不可达）。
+# Issue#396: 本块刻意置于 apt/pip 层之前、`COPY . .` 之前——源文件改动不再击穿
+# apt+pip 层缓存（dsh 安装与源码无关，node:22-slim 由 buildx 自动拉取）。
+COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
+ && dsh --version
+
 # Runtime dependencies for the lightweight API image.
 # LibreOffice is baked in (full dpkg install). History: Issue#217 recorded a
 # ~12.4GB RSS peak during dpkg unpack and switched to mounting the HOST's
@@ -43,16 +55,6 @@ ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
 
 COPY . .
-
-# Issue#385/390: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
-# 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
-# node 走 node:22-slim 多阶段拷贝（debian 仓库 nodejs 20 致 dsh 静默失效，#390；
-# nodejs.org tarball 在 CI 构建容器不可达）。
-COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
- && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
- && dsh --version
 
 RUN mkdir -p /app/data /app/uploads /app/outputs
 

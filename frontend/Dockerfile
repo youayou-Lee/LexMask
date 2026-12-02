@@ -3,7 +3,8 @@ FROM node:24-alpine AS builder
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci
+# Issue#396：改用 npmmirror 镜像源，消除 registry.npmjs.org 的 EIDLETIMEOUT 网络单点（与 backend Dockerfile 的 dsh 层同口径）
+RUN npm ci --registry=https://registry.npmmirror.com
 
 COPY . .
 RUN npm run build

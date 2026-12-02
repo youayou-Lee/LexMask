@@ -144,19 +144,11 @@ jobs:
           [ "$actual" = "$expected" ] \
             || { echo "::error::测试文件未全部进入 tsconfig.test.json 的程序（盘上 $expected / 程序内 $actual，Issue#157 覆盖门失效）"; exit 1; }
 
-      # Issue#149：Issue#106 的页并发回归判据（`utils.vision-page-concurrency.test.ts`
-      # 断言「勾选印章+签名、不传 concurrency 时在飞 vision POST 峰值 = 3」）此前只在本地跑：
-      # 常量被改回 1、或重新引入「勾选视觉特征 ⇒ 串行」分支时 CI 全绿、生产静默退回串行。
-      # 该用例纯 mock、不依赖后端，实测 <1s，故钉在 build 之前 fail-fast。
-      # `--reporter=verbose`：Actions 的步骤非 TTY，vitest 默认 reporter 全绿时只打文件级一行
-      # （看不到单条用例名）⇒ 本轮 ③ 冷评审 AC4 判未达成，故显式用 verbose 列出 5 条用例名。
-      - name: Frontend page-concurrency guard (Issue#106)
-        working-directory: frontend
-        run: npx vitest run src/features/playground/utils.vision-page-concurrency.test.ts --reporter=verbose
-
       # Issue#48：全量前端测试进 CI（原先只 npm ci + build，测试从未在 CI 跑过）。
-      # 上面那条是 #106/#149 的定点并发护栏（带 verbose 列出用例名）；
-      # 本条跑全量（含同一条护栏），保证新组件用例等以后新增用例都在 CI 里。
+      # Issue#396：原「Frontend page-concurrency guard (Issue#106)」定点步骤已删——该护栏
+      # 用例（`src/features/playground/utils.vision-page-concurrency.test.ts`）本就在全量
+      # `npm test` 内，单独再跑一遍纯多花 ~40s（本轮 ③ 冷评审的 verbose 用例名要求由全量
+      # 的失败输出承担）。护栏判据不降级；若将来全量被裁剪，须另立定点步骤。
       - name: Test frontend
         working-directory: frontend
         run: npm test
@@ -195,30 +187,50 @@ jobs:
         run: python -c "from app.main import app; print(app.title)"
 
       - name: Run backend tests
-        run: python -m pytest tests -q
+        # Issue#396：pytest-xdist 并行（requirements-ci.txt 同步加 pytest-xdist）。
+        # 3725 例单进程 140s ⇒ -n 4 后 ~40s；用例集合不缩水（仍是全量 tests/）。
+        run: python -m pytest tests -q -n 4
 
-  docker-build:
+  # Issue#396：原单个 docker-build job 拆成 backend / frontend 两个独立 job，二者并行
+  # （无 needs）。关键路径从「backend 10.2min + frontend 5.1min 串行 ≈ 15.8min」变为
+  # 两者取大；门禁不降级（仍是全量构建验证、仍是必需检查）。
+  # 注意：backend job 的 name 保持 "Docker build verification" 不变——它是分支保护的
+  # 必需检查名，改名会让该必需检查永远不出现；frontend job 的新检查名需另行加入分支保护。
+  docker-build-backend:
     name: Docker build verification
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # Issue#387：type=gha 构建缓存——层缓存跨 run 复用（backend apt/pip 层、
-      # frontend npm ci 层在 Dockerfile/依赖不变时命中缓存），门禁不降级（仍全量
-      # 构建验证、仍是必需检查）。首轮建缓存，次轮起 backend/frontend 构建显著提速。
+      # Issue#387：type=gha 构建缓存——层缓存跨 run 复用（backend 的 apt/pip 层在
+      # Dockerfile/依赖不变时命中缓存），门禁不降级。首轮建缓存，次轮起显著提速。
       - uses: docker/setup-buildx-action@v3
 
       # 2026-11-03：docker-build 连续两轮在 Build backend image 卡死 18min+（Dockerfile 未变、
       # 前夜同文件 2.5min 通过）⇒ 定性为 runner 匿名拉 Docker Hub 基础镜像限流/抖动。
-      # 显式带重试预拉，命中限流时退避重试；拉到的镜像被 build 直接复用。
-      - name: Pull base images (retry)
+      # Issue#396：预拉优先走 ghcr.io 代理（Docker Hub 限流对策）；代理不可用（404/网络）
+      # 立即退回 docker.io 官方名并保留 5 次重试 + 60s 退避。拉到的镜像重打成官方名，
+      # 供 Dockerfile 的 `FROM python:3.11-slim` / `COPY --from=node:22-slim` 直接复用。
+      - name: Pull base images (ghcr first, docker.io fallback, retry)
         run: |
-          for img in python:3.11-slim node:24-alpine node:22-slim; do
+          set -e
+          MIRROR="${GHCR_MIRROR_PREFIX:-ghcr.io/youayou-Lee/dockerhub}"
+          pull_retry() {
+            img="$1"
             for i in 1 2 3 4 5; do
-              if docker pull "$img"; then break; fi
-              if [ "$i" = 5 ]; then echo "::error::docker pull $img failed after 5 attempts"; exit 1; fi
+              if docker pull "$img"; then return 0; fi
+              if [ "$i" = 5 ]; then echo "::error::docker pull $img failed after 5 attempts"; return 1; fi
               echo "retry $img in 60s (attempt $i)"; sleep 60
             done
+          }
+          for img in python:3.11-slim node:22-slim; do
+            if docker pull "$MIRROR/$img"; then
+              docker tag "$MIRROR/$img" "$img"
+              echo "pulled $img via ghcr mirror: $MIRROR/$img"
+              continue
+            fi
+            echo "ghcr mirror unavailable for $img — falling back to docker.io official name"
+            pull_retry "$img"
           done
 
       - name: Build backend image
@@ -231,6 +243,40 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  docker-build-frontend:
+    name: Docker build verification (frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Issue#387：type=gha 构建缓存——层缓存跨 run 复用（frontend 的 npm ci 层在
+      # package-lock.json 不变时命中缓存），门禁不降级。首轮建缓存，次轮起显著提速。
+      - uses: docker/setup-buildx-action@v3
+
+      # 同 backend job：base 镜像预拉优先 ghcr.io 代理，不可用退回 docker.io 官方名，
+      # 保留 5 次重试 + 60s 退避（Issue#396 / 2026-11-03 限流抖动教训）。
+      - name: Pull base images (ghcr first, docker.io fallback, retry)
+        run: |
+          set -e
+          MIRROR="${GHCR_MIRROR_PREFIX:-ghcr.io/youayou-Lee/dockerhub}"
+          pull_retry() {
+            img="$1"
+            for i in 1 2 3 4 5; do
+              if docker pull "$img"; then return 0; fi
+              if [ "$i" = 5 ]; then echo "::error::docker pull $img failed after 5 attempts"; return 1; fi
+              echo "retry $img in 60s (attempt $i)"; sleep 60
+            done
+          }
+          for img in node:24-alpine nginx:alpine; do
+            if docker pull "$MIRROR/$img"; then
+              docker tag "$MIRROR/$img" "$img"
+              echo "pulled $img via ghcr mirror: $MIRROR/$img"
+              continue
+            fi
+            echo "ghcr mirror unavailable for $img — falling back to docker.io official name"
+            pull_retry "$img"
+          done
 
       - name: Build frontend image
         uses: docker/build-push-action@v6
