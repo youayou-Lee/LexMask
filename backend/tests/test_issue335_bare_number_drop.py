@@ -133,10 +133,10 @@ class TestCaseNumberBareDrop:
 
     def test_legal_case_id_real_values_kept(self) -> None:
         # 真案号（（YYYY）…号）与长流水号（≥5 位）保留
-        regions = [_region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 400, 300, 150, 14),
+        regions = [_region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 400, 300, 150, 14),
                    _region("1000050001202008100703315460294", "LEGAL_CASE_ID", 400, 400, 200, 14)]
         got = bqp.drop_unanchored_number_regions(regions)
-        assert [r.text for r in got] == ["（2021）桂0603民初2237号",
+        assert [r.text for r in got] == ["（2021）桂9903民初2983号",
                                          "1000050001202008100703315460294"]
 
     def test_manual_source_never_dropped(self) -> None:
@@ -258,7 +258,7 @@ class TestHeaderPagenumberDrop:
 
     def test_header_full_case_number_kept(self) -> None:
         # 首页页眉的完整案号不是纯数字 → 存活
-        regions = [_region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 200, 30, 300, 13)]
+        regions = [_region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 200, 30, 300, 13)]
         assert len(bqp.drop_header_pagenumber_regions(regions, 1000, 1000)) == 1
 
     def test_header_nonpure_digit_kept(self) -> None:
@@ -288,10 +288,10 @@ class TestCompositePass:
             _region("500", "CASE_NUMBER", 400, 500, 18, 14),       # 正文裸编号（⑥）
             _region("41岁", "AGE", 500, 500, 24, 14),              # 真值保留
             _region("（2026）京0101民初100号", "CASE_NUMBER", 600, 500, 150, 14),
-            _region("93815", "AMOUNT", 700, 500, 36, 14),          # 合法金额保留
+            _region("86204", "AMOUNT", 700, 500, 36, 14),          # 合法金额保留
         ]
         got = bqp.drop_edge_and_unanchored_number_regions(regions, 1000, 1000)
-        assert [r.text for r in got] == ["41岁", "（2026）京0101民初100号", "93815"]
+        assert [r.text for r in got] == ["41岁", "（2026）京0101民初100号", "86204"]
 
     def test_composite_zero_dims_still_applies_value_gate(self) -> None:
         # 页面尺寸不可得（文本层线）：几何两闸 fail-open，值形状闸照常生效

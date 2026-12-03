@@ -8,7 +8,7 @@
 - ② 过度捕获：NER 值带叙述前缀/括号包裹 + 碎片框（事调解书》）
   + AMOUNT 吞整句（含数字，2c 杀不掉 → 2b 尾锚收缩）；
 - ③ 页脚页码：p3 页脚 `3`（y=0.937）穿透 ink/hull 全部现有闸；
-- ④ 断行拆分：p4 `（2021）桂0603民`+`初2237号`（行尾+次行行首；
+- ④ 断行拆分：p4 `（2021）桂9903民`+`初2983号`（行尾+次行行首；
   union 单框被像素证据否决 → 同值双紧框，几何不变只并值）。
 """
 
@@ -34,22 +34,22 @@ def _region(text: str, entity_type: str, left: int, top: int, width: int, height
 
 class TestValueCoreTrim:
     def test_case_id_strips_narrative_prefix(self) -> None:
-        ents = [{"type": "LEGAL_CASE_ID", "text": "防城区法院作出（2021）桂0603民初2237号"}]
+        ents = [{"type": "LEGAL_CASE_ID", "text": "沿江区法院作出（2021）桂9903民初2983号"}]
         got = bqp.normalize_number_shaped_entities(ents)
-        assert got[0]["text"] == "（2021）桂0603民初2237号"
+        assert got[0]["text"] == "（2021）桂9903民初2983号"
 
     def test_case_id_strips_bracket_wrapped(self) -> None:
-        # 基线 p1/p4 实证形态：[（2026）桂06执155号] / [案号（2023）桂06执异57号]
+        # 基线 p1/p4 实证形态：[（2026）桂99执277号] / [案号（2023）桂99执异71号]
         ents = [
-            {"type": "LEGAL_CASE_ID", "text": "[（2026）桂06执155号]"},
-            {"type": "LEGAL_CASE_ID", "text": "[案号（2023）桂06执异57号]"},
+            {"type": "LEGAL_CASE_ID", "text": "[（2026）桂99执277号]"},
+            {"type": "LEGAL_CASE_ID", "text": "[案号（2023）桂99执异71号]"},
         ]
         got = bqp.normalize_number_shaped_entities(ents)
-        assert got[0]["text"] == "（2026）桂06执155号"
-        assert got[1]["text"] == "（2023）桂06执异57号"
+        assert got[0]["text"] == "（2026）桂99执277号"
+        assert got[1]["text"] == "（2023）桂99执异71号"
 
     def test_case_id_noop_when_already_core(self) -> None:
-        core = "（2021）桂0603民初2237号"
+        core = "（2021）桂9903民初2983号"
         ents = [{"type": "LEGAL_CASE_ID", "text": core}]
         assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == core
 
@@ -59,33 +59,33 @@ class TestValueCoreTrim:
 
     def test_case_id_inner_spaces_preserved(self) -> None:
         # p6 空格形态（#301 召回成果）——核心内的空白必须原样保留
-        ents = [{"type": "LEGAL_CASE_ID", "text": "综上，有（2023）桂 0603 民初 30号"}]
+        ents = [{"type": "LEGAL_CASE_ID", "text": "综上，有（2023）桂 9903 民初 42号"}]
         got = bqp.normalize_number_shaped_entities(ents)
-        assert got[0]["text"] == "（2023）桂 0603 民初 30号"
+        assert got[0]["text"] == "（2023）桂 9903 民初 42号"
 
     def test_amount_unit_anchored_noop_on_genuine_values(self) -> None:
-        for v in ("171328.42元", "798万元", "93815元"):
+        for v in ("261439.53元", "812万元", "86204元"):
             ents = [{"type": "AMOUNT", "text": v}]
             assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == v
 
     def test_amount_trailing_digit_run_trim(self) -> None:
         # 基线 p4 实证：吞整句框无单位可锚，只能尾锚收缩
-        v = "最终判决解除对案涉账户的冻结，并确认云帆公司对该账户内的201280"
+        v = "最终判决解除对案涉账户的冻结，并确认云帆公司对该账户内的301390"
         ents = [{"type": "AMOUNT", "text": v}]
-        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "201280"
+        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "301390"
 
     def test_amount_chinese_numeral_unit_trim(self) -> None:
         ents = [{"type": "AMOUNT", "text": "共计赔偿壹拾万元整并承担诉讼费"}]
         assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "壹拾万元整"
 
     def test_amount_noop_pure_number(self) -> None:
-        ents = [{"type": "AMOUNT", "text": "93815"}]
-        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "93815"
+        ents = [{"type": "AMOUNT", "text": "86204"}]
+        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "86204"
 
     def test_nonfamily_types_untouched(self) -> None:
         # 家族外类型（PERSON 等）不做值改写——防误修剪人名等
-        ents = [{"type": "PERSON", "text": "张三（2021）桂0603民初2237号"}]
-        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "张三（2021）桂0603民初2237号"
+        ents = [{"type": "PERSON", "text": "张三（2021）桂9903民初2983号"}]
+        assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "张三（2021）桂9903民初2983号"
 
 
 # ---------------------------------------------------------------------------
@@ -96,10 +96,10 @@ class TestFragmentDrop:
     def test_digitless_case_id_fragment_dropped(self) -> None:
         ents = [
             {"type": "LEGAL_CASE_ID", "text": "事调解书》"},
-            {"type": "LEGAL_CASE_ID", "text": "（2021）桂0603民初2237号"},
+            {"type": "LEGAL_CASE_ID", "text": "（2021）桂9903民初2983号"},
         ]
         got = bqp.drop_fragment_entities(ents)
-        assert [e["text"] for e in got] == ["（2021）桂0603民初2237号"]
+        assert [e["text"] for e in got] == ["（2021）桂9903民初2983号"]
 
     def test_digitless_amount_sentence_dropped(self) -> None:
         ents = [{"type": "AMOUNT", "text": "最终判决解除对案涉账户的冻结"}]
@@ -122,18 +122,18 @@ class TestSameValueDedupe:
     def test_exact_twin_pair_keeps_legal(self) -> None:
         # 基线 p1：同位置同值 LEGAL_CASE_ID+CASE_NUMBER → 1 框 LEGAL_CASE_ID
         regions = [
-            _region("（2026）桂06执155号", "LEGAL_CASE_ID", 350, 791, 270, 18),
-            _region("（2026）桂06执155号", "CASE_NUMBER", 350, 791, 268, 17),
+            _region("（2026）桂99执277号", "LEGAL_CASE_ID", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "CASE_NUMBER", 350, 791, 268, 17),
         ]
         got = bqp.dedupe_same_value_regions(regions)
         assert len(got) == 1
         assert got[0].entity_type == "LEGAL_CASE_ID"
 
     def test_series_range_routes_to_legal(self) -> None:
-        # 基线 p2 `2282号-2287号`：无（YYYY）前缀但以号收尾 → 编号形态 → LEGAL_CASE_ID 存活
+        # 基线 p2 `2982号-2987号`：无（YYYY）前缀但以号收尾 → 编号形态 → LEGAL_CASE_ID 存活
         regions = [
-            _region("2282号-2287号", "LEGAL_CASE_ID", 561, 321, 160, 26),
-            _region("2282号-2287号", "CASE_NUMBER", 561, 321, 158, 25),
+            _region("2982号-2987号", "LEGAL_CASE_ID", 561, 321, 160, 26),
+            _region("2982号-2987号", "CASE_NUMBER", 561, 321, 158, 25),
         ]
         got = bqp.dedupe_same_value_regions(regions)
         assert len(got) == 1
@@ -141,15 +141,15 @@ class TestSameValueDedupe:
 
     def test_different_occurrences_all_kept(self) -> None:
         # p2 ×4 合法出现：同页同值但几何分离 → 全保留（A1′ 按出现位置计数）
-        boxes = [_region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", x, y, 200, 20)
+        boxes = [_region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", x, y, 200, 20)
                  for x, y in ((100, 100), (100, 200), (100, 300), (100, 400))]
         assert len(bqp.dedupe_same_value_regions(boxes)) == 4
 
     def test_nonoverlap_no_crossline_collapse(self) -> None:
         # 多行值逐行矩形（split_regions_across_lines 产物：同文不同行）不互消解
         boxes = [
-            _region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 689, 208, 181, 18),
-            _region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 139, 245, 104, 17),
+            _region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 689, 208, 181, 18),
+            _region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 139, 245, 104, 17),
         ]
         assert len(bqp.dedupe_same_value_regions(boxes)) == 2
 
@@ -163,7 +163,7 @@ class TestSameValueDedupe:
 
     def test_different_values_never_deduped(self) -> None:
         regions = [
-            _region("（2026）桂06执155号", "LEGAL_CASE_ID", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "LEGAL_CASE_ID", 350, 791, 270, 18),
             _region("（2025）桂06执100号", "CASE_NUMBER", 350, 791, 268, 17),
         ]
         assert len(bqp.dedupe_same_value_regions(regions)) == 2
@@ -171,8 +171,8 @@ class TestSameValueDedupe:
     def test_deterministic_tiebreak(self) -> None:
         # 同类型同值重叠（防御路径）：保留面积更大者，结果与输入顺序无关
         pair_a = [
-            _region("（2026）桂06执155号", "CASE_NUMBER", 350, 791, 270, 18),
-            _region("（2026）桂06执155号", "CASE_NUMBER", 350, 791, 200, 15),
+            _region("（2026）桂99执277号", "CASE_NUMBER", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "CASE_NUMBER", 350, 791, 200, 15),
         ]
         pair_b = list(reversed(pair_a))
         out_a = bqp.dedupe_same_value_regions(pair_a)
@@ -192,8 +192,8 @@ class TestSameValueDedupe:
     def test_family_vs_nonfamily_overlap_untouched(self) -> None:
         # 家族框与家族外框同值重叠：家族框存活、家族外框不受影响
         regions = [
-            _region("（2026）桂06执155号", "LEGAL_CASE_ID", 350, 791, 270, 18),
-            _region("（2026）桂06执155号", "ORG", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "LEGAL_CASE_ID", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "ORG", 350, 791, 270, 18),
         ]
         got = bqp.dedupe_same_value_regions(regions)
         assert len(got) == 2
@@ -206,48 +206,48 @@ class TestSameValueDedupe:
 class TestWrappedMerge:
     def test_pair_merge_same_value_dual_tight_rects(self) -> None:
         # 基线 p4 实测几何：行尾（0.689,0.208）+ 次行行首（0.139,0.245）
-        left = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
-        right = _region("初2237号", "LEGAL_CASE_ID", 139, 245, 104, 17)
+        left = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        right = _region("初2983号", "LEGAL_CASE_ID", 139, 245, 104, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
         assert len(got) == 2
         # 值并、几何不动（union 否决：罩住两整行无辜文字）
-        assert all(r.text == "（2021）桂0603民初2237号" for r in got)
+        assert all(r.text == "（2021）桂9903民初2983号" for r in got)
         assert (got[0].left, got[0].top, got[0].width, got[0].height) == (689, 208, 181, 18)
         assert (got[1].left, got[1].top, got[1].width, got[1].height) == (139, 245, 104, 17)
 
     def test_reject_shape_mismatch(self) -> None:
         # 拼接不构成完整编号形态 → 不动
-        left = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        left = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
         right = _region("某公司债务", "LEGAL_CASE_ID", 139, 245, 104, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂0603民", "某公司债务"]
+        assert [r.text for r in got] == ["（2021）桂9903民", "某公司债务"]
 
     def test_reject_far_apart_rows(self) -> None:
-        left = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
-        right = _region("初2237号", "LEGAL_CASE_ID", 139, 400, 104, 17)
+        left = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        right = _region("初2983号", "LEGAL_CASE_ID", 139, 400, 104, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂0603民", "初2237号"]
+        assert [r.text for r in got] == ["（2021）桂9903民", "初2983号"]
 
     def test_reject_reversed_order(self) -> None:
         # 右半在上方（阅读序颠倒）→ 不动
-        top = _region("初2237号", "LEGAL_CASE_ID", 139, 100, 104, 17)
-        bottom = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        top = _region("初2983号", "LEGAL_CASE_ID", 139, 100, 104, 17)
+        bottom = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
         got = bqp.merge_wrapped_number_regions([top, bottom])
-        assert [r.text for r in got] == ["初2237号", "（2021）桂0603民"]
+        assert [r.text for r in got] == ["初2983号", "（2021）桂9903民"]
 
     def test_reject_cross_type_pair(self) -> None:
         # 两半不同类型：不合并（类型路由交给 ①，拼接证据只对同类型成立）
-        left = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
-        right = _region("初2237号", "CASE_NUMBER", 139, 245, 104, 17)
+        left = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        right = _region("初2983号", "CASE_NUMBER", 139, 245, 104, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂0603民", "初2237号"]
+        assert [r.text for r in got] == ["（2021）桂9903民", "初2983号"]
 
     def test_adjacent_genuine_numbers_not_merged(self) -> None:
         # 负样本：上框已是完整编号、下框是另一完整编号 → 各自完整，不动
-        top = _region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 139, 100, 300, 18)
-        bottom = _region("（2023）桂06执异57号", "LEGAL_CASE_ID", 139, 135, 250, 18)
+        top = _region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 139, 100, 300, 18)
+        bottom = _region("（2023）桂99执异71号", "LEGAL_CASE_ID", 139, 135, 250, 18)
         got = bqp.merge_wrapped_number_regions([top, bottom])
-        assert [r.text for r in got] == ["（2021）桂0603民初2237号", "（2023）桂06执异57号"]
+        assert [r.text for r in got] == ["（2021）桂9903民初2983号", "（2023）桂99执异71号"]
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +267,7 @@ class TestFooterPagenumberDrop:
 
     def test_full_case_number_at_footer_kept(self) -> None:
         # 负样本（合成钉）：页脚位置的完整案号不是纯数字 → 存活
-        regions = [_region("（2021）桂0603民初2237号", "LEGAL_CASE_ID", 200, 940, 300, 13)]
+        regions = [_region("（2021）桂9903民初2983号", "LEGAL_CASE_ID", 200, 940, 300, 13)]
         got = bqp.drop_footer_pagenumber_regions(regions, 1000, 1000)
         assert len(got) == 1
 
@@ -326,25 +326,25 @@ class TestPresetLegalCaseIdRegex:
         return out
 
     def test_prefix_not_in_value(self) -> None:
-        # 旧 pattern 会把「防城区法院作出」整段吞入实体（#308 P1 根因 b）
-        got = self._items("防城区法院作出（2021）桂0603民初2237号确认")
-        assert got == ["（2021）桂0603民初2237号"]
+        # 旧 pattern 会把「沿江区法院作出」整段吞入实体（#308 P1 根因 b）
+        got = self._items("沿江区法院作出（2021）桂9903民初2983号确认")
+        assert got == ["（2021）桂9903民初2983号"]
 
     def test_bare_form_unchanged(self) -> None:
-        got = self._items("（2021）桂0603民初2237号")
-        assert got == ["（2021）桂0603民初2237号"]
+        got = self._items("（2021）桂9903民初2983号")
+        assert got == ["（2021）桂9903民初2983号"]
 
     def test_inner_spaces_unchanged(self) -> None:
-        got = self._items("（2023）桂 0603 民初 30号")
-        assert got == ["（2023）桂 0603 民初 30号"]
+        got = self._items("（2023）桂 9903 民初 42号")
+        assert got == ["（2023）桂 9903 民初 42号"]
 
     def test_series_range_still_not_matched(self) -> None:
-        # preset 无（YYYY）前缀不命中——`2282号-2287号` 的捕获靠 NER，行为不变
-        assert self._items("案号2282号-2287号涉案") == []
+        # preset 无（YYYY）前缀不命中——`2982号-2987号` 的捕获靠 NER，行为不变
+        assert self._items("案号2982号-2987号涉案") == []
 
     def test_leading_whitespace_not_in_value(self) -> None:
-        got = self._items("详见 （2021）桂0603民初2237号文书")
-        assert got == ["（2021）桂0603民初2237号"]
+        got = self._items("详见 （2021）桂9903民初2983号文书")
+        assert got == ["（2021）桂9903民初2983号"]
 
 
 # ---------------------------------------------------------------------------
@@ -407,27 +407,27 @@ class TestAmountBlockCrop:
                 if r.entity_type == "AMOUNT"]
 
     def test_display_variant_crops_to_amount_span_when_provable(self) -> None:
-        # 显示形态不同（￥20,1280元 vs 201280元）→ 块路径触发 → 有 chars 时
+        # 显示形态不同（￥30,1390元 vs 301390元）→ 块路径触发 → 有 chars 时
         # 收缩到金额自身跨度（#308 P1「金额框吞整句」的修复面）
-        text = "合同总金额￥20,1280元相关费用另行计算"
-        regions = self._amount_regions(self._block(text), "201280元")
+        text = "合同总金额￥30,1390元相关费用另行计算"
+        regions = self._amount_regions(self._block(text), "301390元")
         assert len(regions) == 1
         r = regions[0]
-        assert r.text == "￥20,1280元"
+        assert r.text == "￥30,1390元"
         assert r.width < 10 * len(text), "必须紧裁到金额跨度，不得整块打码"
 
     def test_charsless_block_keeps_whole_block_overmask(self) -> None:
         # 无 chars 不可证明 → 整块 over-mask（never-uncover 底线不变）
-        text = "合同总金额￥20,1280元相关费用另行计算"
-        regions = self._amount_regions(self._block(text, with_chars=False), "201280元")
+        text = "合同总金额￥30,1390元相关费用另行计算"
+        regions = self._amount_regions(self._block(text, with_chars=False), "301390元")
         assert len(regions) == 1
         assert regions[0].text == text
         assert regions[0].width == 10 * len(text)
 
     def test_recovered_block_never_whole_masks(self) -> None:
         # recovered 块不进块路径（数字巧合不得整块打码的既有守卫）
-        text = "合同总金额￥20,1280元相关费用另行计算"
-        regions = self._amount_regions(self._block(text, recovered=True), "201280元")
+        text = "合同总金额￥30,1390元相关费用另行计算"
+        regions = self._amount_regions(self._block(text, recovered=True), "301390元")
         assert regions == []
 
 
@@ -440,8 +440,8 @@ class TestGate6FixWave:
         # I-1：非编号形态值（无（YYYY）、不以号收尾）的业务类型优先——
         # CASE_NUMBER 存活、LEGAL_CASE_ID 侧消解（设计稿 §L2① 原口径）
         regions = [
-            _region("A4418271500002023060027", "LEGAL_CASE_ID", 100, 100, 300, 20),
-            _region("A4418271500002023060027", "CASE_NUMBER", 100, 100, 298, 19),
+            _region("A9901000990000999009", "LEGAL_CASE_ID", 100, 100, 300, 20),
+            _region("A9901000990000999009", "CASE_NUMBER", 100, 100, 298, 19),
         ]
         got = bqp.dedupe_same_value_regions(regions)
         assert len(got) == 1
@@ -450,45 +450,45 @@ class TestGate6FixWave:
     def test_manual_source_never_deduped(self) -> None:
         # M-2：人工框永存（#280 铁律语义）——识别期结构上不出现，防御性豁免
         regions = [
-            _region("（2026）桂06执155号", "LEGAL_CASE_ID", 350, 791, 270, 18),
-            _region("（2026）桂06执155号", "CASE_NUMBER", 350, 791, 268, 17, source="manual"),
+            _region("（2026）桂99执277号", "LEGAL_CASE_ID", 350, 791, 270, 18),
+            _region("（2026）桂99执277号", "CASE_NUMBER", 350, 791, 268, 17, source="manual"),
         ]
         assert len(bqp.dedupe_same_value_regions(regions)) == 2
 
     def test_merge_rejects_head_containing_complete_core(self) -> None:
         # M-3：头半含完整编号核心+叙述后缀 → 是完整值不是断裂头半，禁拼接
-        left = _region("（2021）桂0603民初2237号确认", "LEGAL_CASE_ID", 689, 208, 260, 18)
+        left = _region("（2021）桂9903民初2983号确认", "LEGAL_CASE_ID", 689, 208, 260, 18)
         right = _region("57号", "LEGAL_CASE_ID", 139, 245, 60, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂0603民初2237号确认", "57号"]
+        assert [r.text for r in got] == ["（2021）桂9903民初2983号确认", "57号"]
 
     def test_merge_rejects_tail_with_residue(self) -> None:
         # M-4（MUT-2 变异存活证据）：尾半「号后带残渣」拼接不构成完整编号 → 不并
-        left = _region("（2021）桂0603民", "LEGAL_CASE_ID", 689, 208, 181, 18)
-        right = _region("初2237号文书", "LEGAL_CASE_ID", 139, 245, 130, 17)
+        left = _region("（2021）桂9903民", "LEGAL_CASE_ID", 689, 208, 181, 18)
+        right = _region("初2983号文书", "LEGAL_CASE_ID", 139, 245, 130, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂0603民", "初2237号文书"]
+        assert [r.text for r in got] == ["（2021）桂9903民", "初2983号文书"]
 
     def test_amount_multi_same_signature_runs_no_region(self) -> None:
         # M-1 修复波实证修订：块内同签名游程 >1 时 `_is_same_amount_value_block`
         # 的全块签名前置（compact 总数字内容==实体签名）结构性不成立 → 块路径
         # 根本不触发 → 既不整块 over-mask 也不裁一半（0 区域；评审描述的
         # 「改前双覆盖」不成立，守卫保留为纵深防御）。钉当前真实行为。
-        text = "款项￥20,1280元与备用金20,1280元分别核算"
-        regions = self_block_regions(text, "201280元")
+        text = "款项￥30,1390元与备用金20,1280元分别核算"
+        regions = self_block_regions(text, "301390元")
         assert regions == []
 
     def test_projection_nail_trimmed_case_id_covers_core_only(self) -> None:
         # M-5（A2′e 适配）：未并值框的投影净度——紧裁框的覆盖 ⊇ 核心且
         # 不越过核心±一字宽。并值双紧框在 A4′ 另有几何钉（合同内在张力
         # 的适配口径：投影钉只对未并值框生效）。
-        text = "经审理查明：双方确认（2021）桂0603民初2237号调解书有效"
+        text = "经审理查明：双方确认（2021）桂9903民初2983号调解书有效"
         blocks = [_block_with_chars_for(text)]
-        regions = match_regions(blocks, [{"type": "LEGAL_CASE_ID", "text": "（2021）桂0603民初2237号"}])
+        regions = match_regions(blocks, [{"type": "LEGAL_CASE_ID", "text": "（2021）桂9903民初2983号"}])
         assert len(regions) == 1
         r = regions[0]
         core_start = text.index("（2021）")
-        core_end = core_start + len("（2021）桂0603民初2237号")
+        core_end = core_start + len("（2021）桂9903民初2983号")
         # 字符框每字 10px：核心起止像素
         assert r.left >= core_start * 10 - 2
         assert r.left + r.width <= core_end * 10 + 2
