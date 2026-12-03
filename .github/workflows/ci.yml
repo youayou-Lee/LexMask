@@ -199,6 +199,9 @@ jobs:
   docker-build-backend:
     name: Docker build verification
     runs-on: ubuntu-latest
+    # Issue#399：job 级超时上限——防 buildx 缓存后端挂死时无限等待（#338/#398 两次事故）。
+    # 正常热态 ~22s、冷态 ~6min；15min 足够收敛，超时即显式失败而非无限挂。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -249,6 +252,8 @@ jobs:
   docker-build-frontend:
     name: Docker build verification (frontend)
     runs-on: ubuntu-latest
+    # Issue#399：job 级超时上限，同 backend job。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

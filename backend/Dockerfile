@@ -33,6 +33,8 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 ARG APT_MIRROR=mirrors.aliyun.com
 RUN set -eux; \
     if [ -n "$APT_MIRROR" ]; then sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; fi; \
+    # Issue#399：apt 加超时+重试——防 runner 网络抖动时单点挂死（#338/#398 事故）。
+    echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' > /etc/apt/apt.conf.d/99-timeout; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         libgl1 libglib2.0-0 libxinerama1 libpng16-16t64 libreoffice-writer-nogui; \
@@ -52,7 +54,8 @@ COPY requirements-ci.txt .
 # pypi mirror was also observed returning 403 on package GETs on 2026-10-31).
 # Pass --build-arg PIP_INDEX_URL=https://pypi.org/simple to restore the stock index.
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
-RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
+# Issue#399：pip 加超时+重试——防源站慢/抖动时单点挂死（#398 事故 pip 卡 90min）。
+RUN pip install --index-url "$PIP_INDEX_URL" --timeout 30 --retries 3 -r requirements-ci.txt
 
 COPY . .
 
