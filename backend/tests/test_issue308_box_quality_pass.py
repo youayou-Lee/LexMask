@@ -458,9 +458,9 @@ class TestGate6FixWave:
     def test_merge_rejects_head_containing_complete_core(self) -> None:
         # M-3：头半含完整编号核心+叙述后缀 → 是完整值不是断裂头半，禁拼接
         left = _region("（2021）桂9903民初2983号确认", "LEGAL_CASE_ID", 689, 208, 260, 18)
-        right = _region("57号", "LEGAL_CASE_ID", 139, 245, 60, 17)
+        right = _region("71号", "LEGAL_CASE_ID", 139, 245, 60, 17)
         got = bqp.merge_wrapped_number_regions([left, right])
-        assert [r.text for r in got] == ["（2021）桂9903民初2983号确认", "57号"]
+        assert [r.text for r in got] == ["（2021）桂9903民初2983号确认", "71号"]
 
     def test_merge_rejects_tail_with_residue(self) -> None:
         # M-4（MUT-2 变异存活证据）：尾半「号后带残渣」拼接不构成完整编号 → 不并
@@ -474,7 +474,7 @@ class TestGate6FixWave:
         # 的全块签名前置（compact 总数字内容==实体签名）结构性不成立 → 块路径
         # 根本不触发 → 既不整块 over-mask 也不裁一半（0 区域；评审描述的
         # 「改前双覆盖」不成立，守卫保留为纵深防御）。钉当前真实行为。
-        text = "款项￥30,1390元与备用金20,1280元分别核算"
+        text = "款项￥30,1390元与备用金30,1390元分别核算"
         regions = self_block_regions(text, "301390元")
         assert regions == []
 
