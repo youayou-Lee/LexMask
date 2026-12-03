@@ -183,12 +183,15 @@ def render_page_images(src: Path, run_dir: Path, dpi: int = 150) -> dict:
     import fitz  # 延迟导入：非渲染路径不背 PyMuPDF 依赖
 
     src = Path(src)
-    out_dir = Path(run_dir) / "page_images"
-    out_dir.mkdir(parents=True, exist_ok=True)
     if src.suffix.lower() != ".pdf":
         return {"rendered": False, "reason": "non_pdf", "page_images": []}
     if not src.is_file():
         raise ParseError(f"[fail-closed] 源卷缺失，无法渲染页图（原件对齐输入）：{src}")
+    out_dir = Path(run_dir) / "page_images"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ParseError(f"[fail-closed] 页图目录不可建：{exc!r}") from exc
     try:
         doc = fitz.open(src)
     except Exception as exc:

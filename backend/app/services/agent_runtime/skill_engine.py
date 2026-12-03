@@ -311,9 +311,10 @@ async def run_skill_engine(
         "md_path": str(run_dir / "原文.md"),
         # Issue#385：源卷路径注入（疑值看图 fitz 渲染源；harness wrapper 拷进 run 目录）
         "source_path": str(src),
-        # Issue#401：原件对齐双输入（页图目录 + 对齐底稿落点）
-        "page_images_dir": str(page_images_dir),
-        "aligned_md_path": str(run_dir / "原文-aligned.md"),
+        # Issue#401：原件对齐双输入——按渲染结果注入（门⑥ I2：非 PDF 降级卷置空，
+        # 任务书契约「空=纯 OCR 口径」兑现，不得给 docx 卷活的看图路径）
+        "page_images_dir": str(page_images_dir) if rendered.get("rendered") else "",
+        "aligned_md_path": str(run_dir / "原文-aligned.md") if rendered.get("rendered") else "",
         "ledger_path": str(ledger_path),
         "spec_version": str(summary.get("spec_version") or "1.0"),
         "pages": pages,
@@ -352,6 +353,15 @@ async def run_skill_engine(
     # OCR 原文完全一致——缺页/多页/乱序 = 对齐底稿不可信，fail-closed 显式失败。
     aligned_path = run_dir / "原文-aligned.md"
     md_for_apply = run_dir / "原文.md"
+    if rendered.get("rendered") and not aligned_path.is_file():
+        # 门⑥ I3：PDF 卷页图已渲染而 agent 漏写对齐底稿 = 静默回落纯 OCR 的洞——
+        # 显式失败（与 AGENT_NO_LEDGER 同款语义），绝不静默降级
+        events.append(event_key, "stage_failed", stage="ledger", code="ALIGNED_MISSING")
+        events.append(event_key, "run_failed", stage="ledger", code="ALIGNED_MISSING")
+        raise AgentRuntimeError(
+            "agent_runtime_failed: ALIGNED_MISSING（页图在位但对齐底稿缺失）",
+            code="ALIGNED_MISSING",
+        )
     if aligned_path.is_file():
         import re as _re
 
@@ -370,6 +380,21 @@ async def run_skill_engine(
             raise AgentRuntimeError(
                 "agent_runtime_failed: ALIGNED_PAGES_MISMATCH（对齐底稿页标记与原文不一致）",
                 code="ALIGNED_PAGES_MISMATCH",
+            )
+        try:
+            _spec_ver = float(str((ledger or {}).get("spec_version") or 0))
+        except (TypeError, ValueError):
+            _spec_ver = 0.0
+        if _spec_ver < 2.2:
+            # 门⑥ I1：对齐卷的图块覆盖闸以「本 run 有对齐输入」判，不以 agent 自写
+            # 版本字符串判——aligned 在位而 spec<2.2 = 覆盖闸必被逃，显式失败
+            events.append(event_key, "stage_failed", stage="ledger",
+                          code="ALIGNED_REQUIRES_SPEC_2_2")
+            events.append(event_key, "run_failed", stage="ledger",
+                          code="ALIGNED_REQUIRES_SPEC_2_2")
+            raise AgentRuntimeError(
+                "agent_runtime_failed: ALIGNED_REQUIRES_SPEC_2_2（对齐底稿卷账本 spec_version 必须 >= 2.2）",
+                code="ALIGNED_REQUIRES_SPEC_2_2",
             )
         md_for_apply = aligned_path  # 账本与改文都在对齐底稿上跑（原件对齐语义）
 

@@ -242,8 +242,8 @@ def _agent_script(tmp_path: Path, aligned_text: str, ledger: dict) -> Path:
     agent.write_text(
         "import json, os\n"
         f"open(os.environ['AGENT_ALIGNED_MD_PATH'], 'w', encoding='utf-8').write({aligned_text!r})\n"
-        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as f:\n"
-        f"    json.dump({json.dumps(ledger, ensure_ascii=False)}, f, ensure_ascii=False)\n",
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        f"    json.dump({json.dumps(ledger, ensure_ascii=False)}, fh, ensure_ascii=False)\n",
         encoding="utf-8",
     )
     return agent
@@ -270,7 +270,7 @@ def test_aligned_pages_mismatch_fails_closed(monkeypatch, tmp_path):
     src = _write_real_pdf(tmp_path / "卷.pdf")
     task = svc.create_task_nowait(str(src), "卷.pdf")
     done = svc.confirm_nowait(task.task_id, [])
-    assert done.state == TaskState.FAILED
+    assert done.state == TaskState.FAILED, done.message
 
 
 def test_aligned_valid_full_chain(monkeypatch, tmp_path):
@@ -293,7 +293,7 @@ def test_aligned_valid_full_chain(monkeypatch, tmp_path):
     src = _write_real_pdf(tmp_path / "卷.pdf")
     task = svc.create_task_nowait(str(src), "卷.pdf")
     done = svc.confirm_nowait(task.task_id, [])
-    assert done.state == TaskState.COMPLETED
+    assert done.state == TaskState.COMPLETED, done.message
 
     record = fs[done.output_file_id]
     # ① 图块保真：成品零死链占位符、原位说明在位
@@ -342,6 +342,21 @@ def test_review_pack_source_anchor(tmp_path):
     assert (page_dir / "raw.png").is_file()
     assert "签名图块一处" in (page_dir / "product_page.txt").read_text(encoding="utf-8")
 
+    # 负向正例：产物页文本被清空 → missing_pages 命中该页（「原件有而产物无」机读面）
+    broken = work / "run2"
+    broken.mkdir()
+    # 构造「原件页有文本、产物页全空」：产物页标记仍在但内容置空
+    product_only_markers = "<!-- page 1 of 1 -->\n\n"
+    (broken / "原文.md").write_text(OCR_MD, encoding="utf-8")
+    (broken / "middle.json").write_text(
+        json.dumps([{"page_idx": 0, "text": "申请人张三。"}], ensure_ascii=False), encoding="utf-8")
+    (broken / "ledger.json").write_text(json.dumps(_ledger(), ensure_ascii=False), encoding="utf-8")
+    # 直接造一个产物 md（只有页标记无正文，绕 apply——review_pack 只 glob -脱敏.md）
+    (broken / "原文-aligned-脱敏.md").write_text(product_only_markers, encoding="utf-8")
+    meta2 = build_review_pack(src, broken)
+    assert meta2["missing_pages"] == [1]
+    assert meta2["source_anchor"] == "original"
+
 
 # ---------------------------------------------------------------------------
 # 7) scheduler env 注入
@@ -351,8 +366,8 @@ def test_agent_env_injects_alignment_paths():
     from app.services.agent_runtime.scheduler import _agent_env
 
     env = _agent_env({
-        "ledger_path": "/tmp/l.json", "md_path": "/tmp/原文.md", "run_dir": "/tmp",
-        "page_images_dir": "/tmp/page_images", "aligned_md_path": "/tmp/原文-aligned.md",
+        "ledger_path": "run/ledger.json", "md_path": "run/原文.md", "run_dir": "run",
+        "page_images_dir": "run/page_images", "aligned_md_path": "run/原文-aligned.md",
     })
-    assert env["AGENT_PAGE_IMAGES_DIR"] == "/tmp/page_images"
-    assert env["AGENT_ALIGNED_MD_PATH"] == "/tmp/原文-aligned.md"
+    assert env["AGENT_PAGE_IMAGES_DIR"] == "run/page_images"
+    assert env["AGENT_ALIGNED_MD_PATH"] == "run/原文-aligned.md"

@@ -66,7 +66,7 @@ FAKE_AGENT = '''\
 import json, os, sys
 ledger = {
     "ledger_version": "1.0",
-    "spec_version": "1.0",
+    "spec_version": "2.2",
     "source_file": "卷.pdf",
     "entries": [
         {"id": "E001", "quote": "张三", "page": 1, "location": "正文",
@@ -76,6 +76,9 @@ ledger = {
          "note": "出生日期中段"},
     ],
 }
+aligned_path = os.environ.get("AGENT_ALIGNED_MD_PATH") or ""
+if aligned_path:
+    open(aligned_path, "w", encoding="utf-8").write(open(os.environ["AGENT_MD_PATH"], encoding="utf-8").read())
 path = os.environ["AGENT_LEDGER_PATH"]
 with open(path, "w", encoding="utf-8") as f:
     json.dump(ledger, f, ensure_ascii=False)
@@ -96,7 +99,7 @@ def _spec(run_dir: Path, agent_cmd, *, pages: int = 2, timeout_sec: float = 60.0
         "run_dir": str(run_dir),
         "md_path": str(run_dir / "原文.md"),
         "ledger_path": str(run_dir / "ledger.json"),
-        "spec_version": "1.0",
+        "spec_version": "2.2",
         "pages": pages,
         "timeout_sec": timeout_sec,
         "agent_cmd": list(agent_cmd),
@@ -291,7 +294,7 @@ def test_probe_hits_covers_id_mobile_long_digits():
 
 
 def test_event_schema_declares_four_stages_and_whitelisted_fields():
-    assert STAGES == ("parse", "ledger", "apply", "package")
+    assert STAGES == ("parse", "page_render", "ledger", "apply", "package")
     allowed = set()
     for schema in EVENT_SCHEMAS.values():
         allowed |= set(schema.required) | set(schema.optional)
@@ -458,7 +461,7 @@ def test_run_agent_md_skill_branch_full_chain(monkeypatch, tmp_path: Path):
     # ledger 审计区 + run_summary
     assert draft["ledger"]["entries"][0]["note"] == "主名"
     summary = draft["run_summary"]
-    assert summary["spec_version"] == "1.0"
+    assert summary["spec_version"] == "2.2"
     assert summary["entries"] == 2
     assert summary["replacements"] == 2
     assert summary["engine"] == "skill"
@@ -638,10 +641,13 @@ NDJSON_AGENT = '''\
 import json, os, sys
 ledger = {
     "ledger_version": "1.0",
-    "spec_version": "1.0",
+    "spec_version": "2.2",
     "source_file": "卷.pdf",
     "entries": [],
 }
+aligned_path = os.environ.get("AGENT_ALIGNED_MD_PATH") or ""
+if aligned_path:
+    open(aligned_path, "w", encoding="utf-8").write(open(os.environ["AGENT_MD_PATH"], encoding="utf-8").read())
 path = os.environ["AGENT_LEDGER_PATH"]
 with open(path, "w", encoding="utf-8") as f:
     json.dump(ledger, f, ensure_ascii=False)
@@ -687,9 +693,13 @@ def test_agent_stdout_log_empty_when_no_output(tmp_path: Path):
     agent = tmp_path / "silent_agent.py"
     agent.write_text(
         "import json, os\n"
-        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '2.2',"
         " 'source_file': 'x.pdf', 'entries': []}\n"
-        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n",
+        "aligned_path = os.environ.get('AGENT_ALIGNED_MD_PATH') or ''\n"
+        "if aligned_path:\n"
+        "    open(aligned_path, 'w', encoding='utf-8').write(open(os.environ['AGENT_MD_PATH'], encoding='utf-8').read())\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        "    json.dump(ledger, fh, ensure_ascii=False)\n",
         encoding="utf-8",
     )
 
@@ -817,9 +827,13 @@ def test_non_ndjson_warning_checks_all_lines(tmp_path: Path, caplog):
     agent = tmp_path / "mixed_agent.py"
     agent.write_text(
         "import json, os\n"
-        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '2.2',"
         " 'source_file': 'x.pdf', 'entries': []}\n"
-        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n"
+        "aligned_path = os.environ.get('AGENT_ALIGNED_MD_PATH') or ''\n"
+        "if aligned_path:\n"
+        "    open(aligned_path, 'w', encoding='utf-8').write(open(os.environ['AGENT_MD_PATH'], encoding='utf-8').read())\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        "    json.dump(ledger, fh, ensure_ascii=False)\n"
         "print(json.dumps({'type': 'status', 'phase': 'step_start'}))\n"
         "print('dsh: reasoning: trailing plain text')\n",
         encoding="utf-8",
@@ -879,9 +893,13 @@ def test_non_ndjson_stdout_logs_warning(tmp_path: Path, caplog):
     agent = tmp_path / "text_agent.py"
     agent.write_text(
         "import json, os\n"
-        "ledger = {'ledger_version': '1.0', 'spec_version': '1.0',"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '2.2',"
         " 'source_file': 'x.pdf', 'entries': []}\n"
-        "open(os.environ['AGENT_LEDGER_PATH'], 'w').write(json.dumps(ledger))\n"
+        "aligned_path = os.environ.get('AGENT_ALIGNED_MD_PATH') or ''\n"
+        "if aligned_path:\n"
+        "    open(aligned_path, 'w', encoding='utf-8').write(open(os.environ['AGENT_MD_PATH'], encoding='utf-8').read())\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        "    json.dump(ledger, fh, ensure_ascii=False)\n"
         "print('dsh: reasoning: plain text output')\n",
         encoding="utf-8",
     )

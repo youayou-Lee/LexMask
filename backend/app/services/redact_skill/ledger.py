@@ -240,7 +240,7 @@ def validate_ledger(data: dict, md_text: str | None = None) -> tuple[list[str], 
             _spec_ver = 0.0
         if _spec_ver >= 2.2:
             covered = {
-                e.get("quote") for e in entries
+                str(e.get("quote") or "").strip() for e in entries
                 if isinstance(e, dict) and e.get("action") == "describe"
             }
             seen_lines: set[str] = set()
