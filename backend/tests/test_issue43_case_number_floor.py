@@ -62,18 +62,18 @@ def test_case_number_regex_matches(text):
     "2023年6月15日00时许",
     "441282198306062316",                       # 身份证（无括号年份+号尾）
     "0763-5811222",
-    "案件编号：A4418271500002023060027",         # 编号无括号年份，交给 HaS 语义
+    "案件编号：A9901000990000999009",         # 编号无括号年份，交给 HaS 语义
 ])
 def test_case_number_regex_does_not_overmatch(text):
     assert not CASE_NUMBER_RE.search(text)
 
 
-@pytest.mark.parametrize("text", ["粤RH0472", "粤RH0472号牌", "京A12345", "悬挂粤RH0472号牌的普通二轮摩托车"])
+@pytest.mark.parametrize("text", ["粤RF9001", "粤RF9001号牌", "京A12345", "悬挂粤RF9001号牌的普通二轮摩托车"])
 def test_plate_regex_matches(text):
     assert PLATE_RE.search(text)
 
 
-@pytest.mark.parametrize("text", ["HA1729", "2023年", "A4418271500002023060027"])
+@pytest.mark.parametrize("text", ["HA1729", "2023年", "A9901000990000999009"])
 def test_plate_regex_does_not_overmatch(text):
     assert not PLATE_RE.search(text)
 
@@ -97,7 +97,7 @@ def _block_with_chars(text: str, char_px: int = 10, height: int = 20):
 def test_regex_fallback_masks_plate_span_not_whole_line():
     from app.services.ocr_has_vision_service import OcrHasVisionService
     svc = OcrHasVisionService()
-    line = "悬挂粤RH0472号牌的普通二轮摩托车"
+    line = "悬挂粤RF9001号牌的普通二轮摩托车"
     blocks = [_block_with_chars(line)]
 
     regions = svc._apply_regex_fallback(blocks, 10 * len(line), 20)
@@ -105,7 +105,7 @@ def test_regex_fallback_masks_plate_span_not_whole_line():
     plate = [r for r in regions if r.entity_type == "LICENSE_PLATE"]
     assert plate, "车牌 regex 保证层应命中"
     r = plate[0]
-    assert "粤RH0472" in r.text
+    assert "粤RF9001" in r.text
     assert r.width < 10 * len(line), "必须精确到车牌 span，不得整行打码"
 
 

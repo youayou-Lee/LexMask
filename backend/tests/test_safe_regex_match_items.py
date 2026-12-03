@@ -76,10 +76,10 @@ def test_declared_group_all_empty_yields_nothing():
 
 def test_no_named_groups_returns_whole_match():
     """无命名组 ⇒ 整 match 一项（车牌/案号这类未分组的 pattern）。"""
-    text = "悬挂粤RH0472号牌"
+    text = "悬挂粤RF9001号牌"
     # 预设 LICENSE_PLATE 形如 `[省][A-Z]\s*[A-Z0-9]{4,5}号?牌?`，故整 match 含「号牌」
     # `_MatchProxy` 第一参数是**命中的那段文本**，start/end 是它在原文里的绝对偏移
-    matched = "粤RH0472号牌"
+    matched = "粤RF9001号牌"
     start = text.index(matched)
     match = _MatchProxy(matched, start, start + len(matched), [])
 
@@ -151,9 +151,9 @@ def test_subprocess_payload_keeps_declaration_order():
 
 
 def test_indexed_without_named_groups_uses_index_zero():
-    match = _MatchProxy("粤RH0472号牌", 2, 11, [])
+    match = _MatchProxy("粤RF9001号牌", 2, 11, [])
 
-    assert match_items_indexed(match) == [(0, "粤RH0472号牌", 2, 11)]
+    assert match_items_indexed(match) == [(0, "粤RF9001号牌", 2, 11)]
 
 
 # ── scaled_timeout：预算放缩 ───────────────────────────────

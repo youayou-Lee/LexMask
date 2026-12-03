@@ -2,8 +2,7 @@
 
 ## 2026-12-03（Issue#406）
 
-- **fix：存量测试夹具 PII 清理——真实机构名换合成等价物（#406，#405 门⑥例行核查顺带发现）**——preview 存量两文件（#308/#332 时代夹具）含真实案卷真实机构名（全称×2/简称×2，违反铁律 1）：`test_hybrid_ner_confidence_none.py` + `test_issue308_box_quality_pass.py` 全部替换为合成等价物（同形态地区+字号+行业+组织结构，NER/框质量判据零依赖具体字面），两文件 55 例绿、零残值、全量零回归。
-
+- **fix：存量测试夹具 PII 清理——真实机构名换合成等价物（#406，#405 门⑥例行核查顺带发现）**——preview 存量两文件（#308/#332 时代夹具）含真实案卷真实机构名（全称×2/简称×2，违反铁律 1）：`test_hybrid_ner_confidence_none.py` + `test_issue308_box_quality_pass.py` 的真实机构名全部替换为合成等价物（同形态地区+字号+行业+组织结构，NER/框质量判据零依赖具体字面），两文件 55 例绿、机构名零残值、全量零回归；**同卷其他真实值（查控编号/车牌/案号族/法院简称/金额）由门⑥补评审发现，跟进 PR 同批清理**。
 
 ## 2026-12-03（Issue#402）
 
@@ -154,7 +153,6 @@
   - **门⑥ 四段终审修复（1 中 + 2 低，逐条处置）**：R4-1 缺「非子集 ⇒ 下载 URL 不得带 `preview=true`」的**负例**（把 `!!subsetPreview` 改成 `true` 后 749 例仍全绿，而全卷结果页误带该参数会被后端 400）→ 新增 `(d2)` 用例；R4-2 `mergeSubsetBoxes` 的「画布碰过的页」判定只看**已勾选**框 ⇒ 用户把某页的框全部取消勾选时不算「碰过」⇒ 回落服务端快照框、该页照样被打码（与全卷链路 `remap_boxes_to_subset` 按 `selected` 过滤的口径不一致）→ 判定改用全量画布页、贡献只取 `selected !== false`，调用点传全量画布框，新增 lib + hook 各 1 例；R4-3 扫描件子集结果页的下载按钮挂在 `redactedImageUrl` 上（子集分支不 bump `redactionVersion` ⇒ 不再请求 redacted 预览图 ⇒ `resultReady` 恒 false ⇒ 按钮直接不渲染）→ 改 `preview || !isImageMode || Boolean(redactedImageUrl)`，新增 image 模式用例；`subset-pages.test.ts` 补文件尾换行。**登记不改**：`subsetPageStatus` 在 job A→B 切换时不重置（仅影响入口文案一拍，`handleRedact` 内重算页账，无数据风险）；子集请求不透传打码配置（后端 `config_from_job_config` 默认 `structured`，扫描件无文本层无差异、文本型子集入口当前不可达）；`use-playground-image.ts:452` 手写 `?redacted=true` 是「redacted 预览图 blob」用途，与用户下载入口不同语义，留待后续单独收口。
   - **测试**：`lib/subset-pages.test.ts` 21 例（页集合/在飞判定/合并覆盖/页号换算）；`components/playground-entity-panel.subset.test.tsx` 4 例（C-1 入口可点 + 非子集口径行为逐字不变 + 页=总页不启用 + 红字提示不误报）；`hooks/use-playground.subset-preview.test.tsx` 8 例（子集请求体/终态不降级/手拉框合并/识别收尾不抢 stage 但画布仍装全卷框/快照读失败 fail-closed/切文件后旧回执作废/返回编辑作废回执/下载带 `preview=true`）；`components/playground-result.subset-preview.test.tsx` 5 例（**非恒等 page_map** 钉住 page-image 发原卷页号 + 无 map 时不 404 + 子集页数压住后端 `X-Page-Count` 写的全卷页数 + 常驻 banner + 子集口径不渲染对照切换）；`wiring-contract.test.ts` +3 处接线钉（context 白名单/下载依赖数组/在飞判定）；**新增用例全部经变异自证**（fail-open 退回 `[]` / 删 `latestFileIdRef` 守卫 / 删 `preview` 的 banner / 丢 `pageCountOverride` / 删「回编辑作废」effect ⇒ 对应用例逐一 KILLED）；前端全量 `vitest run` **98 files / 754 passed**（四段终审净 +5：`draftStageForResume` 3 + 非子集不渲染 banner 1 + 非子集下载负例 1 + 扫描件首帧下载按钮 1 + 全页取消勾选 2），`tsc`（app+test）绿，`npm run build` 4.39s 绿，`eslint src/features/playground src/i18n` **0 error**（余 8 warning 全在未触碰文件）。
 
-
 ### 新增（Issue#325）子集预览打码：识别运行中即可对已处理页出预览，不迁移 item 生命周期
 
 - **为什么**：#321 的 PR#324 被门⑥ 阻断——识别期提交 400（C-1）、强制 pdf_scanned 丢失文本型 PDF 实体定位（C-2）、子集 COMPLETED 后不能重跑且被 full 导出当整卷（C-3）。
@@ -170,7 +168,6 @@
 - **改了什么**：`ItemExportRequest`（`backend/app/models/job_schemas.py`）增可选 `bounding_boxes`；`submit_item_export` 框权威次序改为 **请求框 > review 草稿 > file_store**（仅 partial；full 主产物直取仍按草稿 > file_store，请求框不参与）；前端 `ItemExportRequest.boundingBoxes` → `startItemExport` 只在 partial 且非空时发 `bounding_boxes`；`useItemExport`/`PlaygroundPageExport` 增 `boundingBoxes` 并透传，`playground-page` 与结果页均把当前画布框（含手拉框）传入。空框快照不发键，避免把框账覆盖成空。
 - **测试**：后端新增 `tests/test_issue322_export_request_boxes.py` 2 例（请求框只影响其覆盖页、未覆盖页逐像素不变、快照只读；full 忽略请求框逐字节等于主产物）；前端新增 `src/services/job-export-request.test.ts` 3 例（partial 携带 / 空不携带 / full 不带 pages 与框）；后端导出相关 31 例、ruff 绿；前端全量 93 文件 701 例、build 4.71s、tsc 绿。
 - **行为边界**：请求框是平铺 list（BoundingBox 对象或 dict 均吃）；只对 partial 生效；框仍经 `prepare_image_redaction` 过滤（未选中/零面积/越界按既有语义）；不含自动补框逻辑。
-
 
 ## 2026-11-15
 
@@ -205,10 +202,9 @@
 - **选择集保持（门⑥ I-1）**：playground 宿主 `enabled` 恒 true、弹窗关闭是整棵子树卸载，原 cache 写入分支永不触发 → 重开回落全选。`use-item-export` 增加 `selectedRef` + `(job,item)` 卸载 cleanup 写 cache，重开按上次选择恢复。
 - **测试**：`issue278-back-to-edit.test.tsx` 新增 bare 契约用例（onRequestClose + 下一帧 scroll/focus，夹具改 `div[role=application][tabindex=0]`，rAF 等待替代 setTimeout）；新增 `playground-export-dialog.test.tsx` 钉住「点回到编辑 → 弹窗关闭」宿主接线；`playground-page-export.test.tsx` 钉 zip 文案与卸载/重挂选择集恢复；新增 `playground-result-export-wiring.test.tsx` 真渲染结果页，钉住 result 阶段导出块 `onRequestClose={onBackToEdit}`（删该 prop 用例必红）。
 
-
 ### 修正（Issue#308）实体框质量打磨：标签双份/过度捕获/页脚页码误报/断行拆分框
 
-- **为什么**：#301 验收发现的实体框质量四类问题——①同案号值落 LEGAL_CASE_ID+CASE_NUMBER 双框（实体表重复、按类型停用语义混乱）；②NER/正则框吞叙述前缀（`防城区法院作出（2021）…` 整句成框，打码误伤旁文字）+ 碎片框（`事调解书》`）+ 金额框吞整句；③页脚页码 `3` 被误标 LEGAL_CASE_ID（打码涂掉页码）；④OCR 断行把同一案号拆两个残缺框。
+- **为什么**：#301 验收发现的实体框质量四类问题——①同案号值落 LEGAL_CASE_ID+CASE_NUMBER 双框（实体表重复、按类型停用语义混乱）；②NER/正则框吞叙述前缀（`沿江区法院作出（2021）…` 整句成框，打码误伤旁文字）+ 碎片框（`事调解书》`）+ 金额框吞整句；③页脚页码 `3` 被误标 LEGAL_CASE_ID（打码涂掉页码）；④OCR 断行把同一案号拆两个残缺框。
 - **改了什么**：新增 `vision/box_quality_pass.py` 五个纯函数 pass（值级：编号/金额核心提取、碎片值过滤；框级：家族内同值跨类型消解、断行拆分并值、页脚页码过滤），接在 OCR 图像线与 PDF 文本层线两条链的正则兜底之后、`_filter_ocr_has_regions` 页脚闸；LEGAL_CASE_ID preset 正则加 `(?P<value>…)` 命名组（叙述前缀 `[一-龥]{1,20}` 不再入实体，两线继承）；AMOUNT 块级同签名回退路径（`_is_same_amount_value_block`）在字符框可证明时紧裁到金额自身跨度，不可证明保持整块 over-mask（never-uncover 底线不变）。
 - **设计裁决留痕**：④「并值不并框」——union 单框被真卷 p4 像素证据否决（拆分对=行尾+次行行首，union 罩住两整行无辜文字），两框几何不动只并值（与折行值逐行矩形既有行为一致）；①消解只在家族类型内（编号类+AMOUNT）——家族外跨类型同值重叠是合法共存（COMPANY_NAME×WORK_UNIT 同文双框，0710 指纹判例），预览栈实测全类型消解会吞掉 ORG/WORK_UNIT 大面积合法框。
 - **测试**：新增 `test_issue308_box_quality_pass.py` 47 例（五 pass 单测 + 负样本钉：0710 视觉特征框豁免/家族外不消解/页脚完整案号存活/拼接不匹配不合并/跨类型半截不合并 + AMOUNT 块路径三形态 + preset 正则五形态对拍 + 接线钉 3 例）；全量 pytest 零回归（失败集 comm-3=0）；真卷双跑快照 diff 全类型守卫（家族外值多重集逐字节不变）。
@@ -285,7 +281,6 @@
 - **改了什么**：`OcrHasVisionService._apply_regex_fallback` 增 `selected_type_ids` 参数（canonical id 集），`get_regex_types` 结果与其求交后再跑；`detect_and_draw`（OCR 图像线）与 `detect_from_text_blocks`（文本层线）两入口把本次任务勾选传下去；`text_layer_doc_source._regex_types` 同样与 `ocr_has_types` 求交（docline 缓存 knobs 含正则清单，随勾选自动变键）。**行为变更**：未勾选的类型不再享受正则兜底（含案号/车牌/出生日期等带正则内置类型）；勾选未传（None，内部调用方）保持旧行为；账号级停用仍是上限。
 - **拍板追加（2026-11-15）**：扫描线（ocr_has 管线）DATE `default_enabled` true→false——事件日期默认不再脱敏（出生日期保持默认勾；enabled/regex 资格不变，手动勾选仍完整可用）。`reconcile_types` 的 default_enabled 恒随 preset，已持久化旧 pipelines.json 的账号即时生效。验收中发现的产品错位（UI 语义识别区日期勾选对扫描件是假开关）由本默认变更收口。
 - **测试**：新增 `test_issue302_regex_fallback_selection.py` 10 例（未勾选不跑/勾选照常/None 旧行为/求交非替换 + vision 两入口接线钉 + docline 单元与 boxes_for_page 接线钉 + 拍板配置钉与 merge 钉）；`test_issue115` 接线桩随新契约更新；变异 3/3 红（vision 求交/docline 求交/reconcile 保留持久化 default_enabled）；全量 3260 passed 零回归。
-
 
 ## 2026-11-13
 
@@ -379,7 +374,6 @@
   - 抽取 `usePartialExportSelection`（选择/提交/记录/任务轮询），批量对话框与单文件面板共用一套口径。
 - **测试**：后端 +9 例（自动排除失败页两处、按文件反查五项契约、标题跳页/连续/单页三形态）；前端 +19 例（`page-range` 8 例含全角与反向 Shift、页格范围/Shift/prune 3 例、单文件面板 5 例含「无勾选框直接提交」与「底栏汇总不留占位符」、既有测试改口径）。全量后端 2916 passed / 18 failed（与 preview 基线同集合，容器信号量权限问题）；前端 498 passed。
 - **本地实机验证**（`/single`，acc257 登录）：识别中浮层显示「成功 0 · 失败 0 · 未跑 10」并逐页转绿；复核弹窗范围输入 `3-6` → 选中 3、4、5、6，导出产物 5 页（说明页 + 4 页，说明页逐字列出「原卷第 3、4、5、6 页 / 共 4 页 / 原卷总页数：10」）；注入失败页后页格第 4 页红叉不可选、「已选 9 页（1-10）· 将排除 1 页失败页」、无勾选框可直接导出 9 页。
-
 
 ### 增强（Issue#282）任务中心接入供料模式：供料任务持久化可续审 + 按状态可见 + 结果可回看
 
@@ -574,7 +568,6 @@
 - **改了什么**：`backend/Dockerfile` 直接 `apt-get install libreoffice-writer-nogui` 烘焙进镜像（**2026-11-03 实测整装 dpkg/apt 峰值 RSS ≈73MB，推翻 12.4GB 旧记录**——旧值系当时基镜像版本的环境产物，Record 已在注释中留痕）；`docker-compose.yml` 删宿主三挂载；`start_local.sh` 删宿主 LibreOffice 预检警告（不再依赖宿主）。
 - **测试**：镜像内 `soffice --version` 通过；本地栈端到端——.doc 真卷走 agent_batch 供料线，映射表 8 条（修前 0 条）、三产物齐全、映射原文值零残留；CI docker-build 即构建验证。
 - **边界**：镜像体积增大（LO nogui ≈+500MB）；云端部署同镜像受益，无需宿主预装。
-
 
 - **为什么**：两处「失败/取消后不换策略」的同族健壮性缺陷。①#200：解析失败分批递归把外层温度原样传给子批——若不可解析的根因是复读产生的垃圾输出，同温度重发=同贪心轨迹复发（#198 同源家族，工单处置条件即「评估换采样」）；②#204 缺陷 B 取消侧：文档级建链被取消（页超时/用户取消等一切取消原因）时 `CancelledError`（BaseException）穿透 `except _TransientIneligible`/`except Exception` 两个 handler ⇒ memo/负缓存零写入 ⇒ 重试从零再放 O(整卷) 建链，#203 两次真实复现的放大机制。
 - **改了什么**：

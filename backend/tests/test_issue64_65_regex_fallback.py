@@ -167,8 +167,8 @@ def test_text_chain_group_semantics_and_ids_survive_refactor(monkeypatch):
     assert [e.text for e in birth] == ["1992年10月5日"]
     assert [e.id for e in birth] == ["regex_BIRTH_DATE_0_0"]
 
-    plate = svc._custom_regex_extract("悬挂粤RH0472号牌", [_type("LICENSE_PLATE")])
-    assert [e.text for e in plate] == ["粤RH0472号牌"], "无命名组 ⇒ 整 match（预设 pattern 含「号牌」）"
+    plate = svc._custom_regex_extract("悬挂粤RF9001号牌", [_type("LICENSE_PLATE")])
+    assert [e.text for e in plate] == ["粤RF9001号牌"], "无命名组 ⇒ 整 match（预设 pattern 含「号牌」）"
     assert [e.id for e in plate] == ["regex_LICENSE_PLATE_0"], "整 match 沿用无后缀编号"
 
     # 冷审 I1：空声明组**占位** —— 首个非空组的 sub_index 必须是 1（旧实现基准）。
@@ -256,9 +256,9 @@ def test_vision_fallback_splits_interval_without_separator(monkeypatch):
 
 def test_vision_fallback_keeps_whole_match_for_ungrouped_pattern(monkeypatch):
     """无命名组 pattern（车牌）保持整 match 一项——新语义不得伤旧行为。"""
-    entities = _vision_fallback_entities(monkeypatch, "悬挂粤RH0472号牌的普通二轮摩托车", "LICENSE_PLATE")
+    entities = _vision_fallback_entities(monkeypatch, "悬挂粤RF9001号牌的普通二轮摩托车", "LICENSE_PLATE")
 
-    assert [e["text"] for e in entities] == ["粤RH0472号牌"]
+    assert [e["text"] for e in entities] == ["粤RF9001号牌"]
 
 
 def test_vision_fallback_budget_covers_all_block_texts(monkeypatch):
