@@ -568,6 +568,19 @@ class JobStore(RepairMixin):
             )
             conn.commit()
 
+    def update_job_config(self, job_id: str, config: dict[str, Any]) -> None:
+        """整体改写 jobs.config_json（Issue#403 案级归一状态的落点）。"""
+        payload = json.dumps(config, ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,))
+            if not cur.fetchone():
+                raise KeyError(job_id)
+            conn.execute(
+                "UPDATE jobs SET config_json = ?, updated_at = ? WHERE id = ?",
+                (payload, _utc_iso(), job_id),
+            )
+            conn.commit()
+
     def update_item_progress(
         self,
         item_id: str,

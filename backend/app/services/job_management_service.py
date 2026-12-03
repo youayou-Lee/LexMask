@@ -12,6 +12,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.errors import AppError
 from app.core.persistence import to_jsonable
 from app.core.sqlite_base import connect_sqlite
 from app.models.common import ReplacementMode
@@ -94,6 +95,19 @@ def refresh_job_status(store: JobStore, job_id: str) -> None:
             store.update_job_status(job_id, JobStatus.FAILED)
     except Exception:
         pass  # 状态已是目标值或转换不合法，忽略
+
+    # Issue#403：供料批量案级规则层——全部 item 已到可审阅/完成（无处理中）时自动跑，
+    # 指纹幂等（同账本快照只跑一次）。fail-open：规则层失败只落 state=failed + 日志，
+    # 确认入口按 state 闸出显式失败（不在状态刷新热路径上抛错、不阻断 item 流转）。
+    if str(job.get("job_type") or "") == "agent_batch":
+        reviewable = {JobItemStatus.AWAITING_REVIEW.value, JobItemStatus.COMPLETED.value}
+        if sts and all(s in reviewable for s in sts) and len(sts) > 1:
+            try:
+                from app.services.case_unify_orchestrator import run_rule_stage
+
+                run_rule_stage(store, job_id)
+            except Exception:
+                logger.exception("case_unify rule stage failed for job %s", job_id[:8])
 
 
 # ---------------------------------------------------------------------------
@@ -1532,6 +1546,7 @@ async def commit_agent_md_review(
     失败打回 AWAITING_REVIEW 带 error_message（可改后重提），与 Redactor 路径语义对齐；
     草稿缺失（如识别段未跑完）同样打回，由用户重跑识别修复。
     """
+    _assert_case_unify_ready(store, job)
     from app.services.agent_md_batch import commit_agent_md_item
     from app.services.file_management_service import _file_store_lock, file_store
 
@@ -1575,6 +1590,33 @@ async def commit_agent_md_review(
     return item_to_out(item_done)
 
 
+def _assert_case_unify_ready(store, job: dict[str, Any]) -> None:
+    """案级归一确认闸（Issue#403 D8/失败语义）：未处置建议或规则层失败 → 409。
+
+    规则层未跑（如单文件案/历史 job）不拦（零回归）；显式失败用 AppError 让
+    jobs API 层映射 409 + 机读 code。
+    """
+    from app.services.case_unify_orchestrator import _job_config
+    from app.services.case_unify_service import load_case_state, pending_suggestion_count
+
+    state = load_case_state(_job_config(job))
+    if not state:
+        return
+    if state.get("status") == "failed":
+        raise AppError(
+            status_code=409,
+            error_code="CASE_UNIFY_FAILED",
+            message=state.get("error") or "案级归一规则层失败，未出稿（请重跑案级归一）",
+        )
+    pending = pending_suggestion_count(state)
+    if pending:
+        raise AppError(
+            status_code=409,
+            error_code="CASE_SUGGESTIONS_PENDING",
+            message=f"存在 {pending} 条未处置的案级别名建议，请先逐条确认或驳回",
+        )
+
+
 async def commit_all_agent_md_reviews(
     store: JobStore, job_id: str, reviewer: str = "local"
 ) -> dict[str, Any]:
@@ -1590,6 +1632,7 @@ async def commit_all_agent_md_reviews(
     job = store.get_job(job_id)
     if not job:
         raise NotFoundError("job not found")
+    _assert_case_unify_ready(store, job)
     awaiting = [
         it for it in store.list_items(job_id)
         if it["status"] == JobItemStatus.AWAITING_REVIEW.value

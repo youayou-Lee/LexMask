@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '@/i18n';
+import { CaseMappingPanel } from './case-mapping-panel';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -272,6 +273,9 @@ export function BatchStep4AgentReview() {
       className="page-surface flex min-h-0 flex-1 flex-col overflow-hidden border-border/70 shadow-[var(--shadow-control)]"
       data-testid="batch-step4-agent-review"
     >
+      <div className="shrink-0 px-3 pt-3" data-testid="agent-review-case-mapping">
+        <CaseMappingPanel jobId={activeJobId} />
+      </div>
       <div className="shrink-0 border-b bg-muted/30 px-3 py-2" data-testid="agent-review-file-toolbar">
         <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-0.5">
           <div className="min-w-0 flex-1">
