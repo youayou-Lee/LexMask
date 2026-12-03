@@ -348,7 +348,13 @@ def test_skill_confirm_ledger_violation_fails_closed(monkeypatch, tmp_path, skil
 
 
 def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_path):
-    """验收 C1 数据路径：同一化名复用（同实体多形态）→ restore 响应 ambiguous 非空。"""
+    """同一化名复用（同实体多形态）→ restore 响应契约。
+
+    行为演进：#392 起 safe 策略进 ambiguous（宁可不猜）；Issue#402 起 commit 映射表
+    内嵌逐出现 provenance，还原走 span 按位回放 → **一对多精确还原**（全称位还原
+    全称、简称位还原简称，逐字节=原文）。ambiguous 语义保留给无 provenance 的
+    历史映射表（由 test_issue402_restore_provenance.py 的回退用例钉住）。
+    """
     _skill_env(monkeypatch, tmp_path, engine="skill")
     from app.services import file_management_service as fms
     from app.services.redact_skill import parse as parse_mod
@@ -397,11 +403,12 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
     from app.services.restore_entry import restore_file_record
 
     result = restore_file_record(fs[done.output_file_id])
-    # safe 策略（宁可不猜）：一对多不计入 restored_count，显式进 ambiguous（带出现次数）
-    assert result["restored_count"] == 0
-    assert result["ambiguous"], "一对多必须显式回报，不静默少还原"
-    assert sorted(result["ambiguous"][0]["candidates"]) == sorted(["周阿四", "周四私"])
-    assert result["ambiguous"][0]["occurrences"] == 2
+    # Issue#402 span 按位回放：一对多精确还原（两个写法各自归位，逐字节=原文）
+    assert result["restored_count"] == 2
+    assert result["spans_used"] == 2
+    assert result["fallback_reason"] is None
+    assert result["ambiguous"] == []
+    assert result["restored_md"] == ambiguous_md
 
 
 # ---------------------------------------------------------------------------
