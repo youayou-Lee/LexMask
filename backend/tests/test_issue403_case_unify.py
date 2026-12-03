@@ -584,7 +584,7 @@ def test_suggest_cmd_replaces_full_wrapper_path(monkeypatch):
                     '> agent_stdout.log 2>&1', "_"]),
         raising=False,
     )
-    task = Path("/tmp/case-unify-x/case_unify_task.md")
+    task = Path("case-unify-x/case_unify_task.md")  # 相对占位（G4：测试禁 /tmp 字面量）
     cmd = _resolve_suggest_cmd(task)
     flat = " ".join(cmd)
     assert "账本官任务书" not in flat, f"任务书 token 未替换干净：{flat[-120:]}"
@@ -602,7 +602,7 @@ def test_suggest_cmd_missing_taskbook_token_fails():
     try:
         cfg.settings.AGENT_MD_AGENT_CMD = json.dumps(["bash", "-c", "echo hi", "_"])
         with pytest.raises(cu.CaseUnifyError):
-            _resolve_suggest_cmd(Path("/tmp/t.md"))
+            _resolve_suggest_cmd(Path("t.md"))
     finally:
         cfg.settings.AGENT_MD_AGENT_CMD = saved
 
