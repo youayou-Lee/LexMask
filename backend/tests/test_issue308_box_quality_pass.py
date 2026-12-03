@@ -70,7 +70,7 @@ class TestValueCoreTrim:
 
     def test_amount_trailing_digit_run_trim(self) -> None:
         # 基线 p4 实证：吞整句框无单位可锚，只能尾锚收缩
-        v = "最终判决解除对案涉账户的冻结，并确认超大公司对该账户内的201280"
+        v = "最终判决解除对案涉账户的冻结，并确认云帆公司对该账户内的201280"
         ents = [{"type": "AMOUNT", "text": v}]
         assert bqp.normalize_number_shaped_entities(ents)[0]["text"] == "201280"
 
@@ -184,8 +184,8 @@ class TestSameValueDedupe:
         # 预览栈越界实证的回归钉：家族外跨类型同值重叠是合法共存
         # （COMPANY_NAME×WORK_UNIT 同文双框；0710 判例：不同类型=不同实体）
         regions = [
-            _region("广西佳润商贸有限公司", "COMPANY_NAME", 100, 100, 300, 20),
-            _region("广西佳润商贸有限公司", "WORK_UNIT", 100, 100, 300, 20),
+            _region("临江晟合商贸有限公司", "COMPANY_NAME", 100, 100, 300, 20),
+            _region("临江晟合商贸有限公司", "WORK_UNIT", 100, 100, 300, 20),
         ]
         assert len(bqp.dedupe_same_value_regions(regions)) == 2
 
