@@ -982,6 +982,8 @@ const enBase: Record<string, string> = {
   'batch.caseMapping.rejected': 'Rejected',
   'batch.caseMapping.pendingGuard': 'Pending suggestions block confirmation (resolve them first)',
   'batch.caseMapping.failedItemsNote': '{n} file(s) failed and are not included in the case mapping (retry from the task list)',
+  'batch.caseMapping.suggestionsRunning': 'Generating suggestions… (vision review may take minutes)',
+  'batch.caseMapping.sameValueNote': '{n} group(s) share one replacement (full name/abbreviation treated as the same entity; split manually in the mapping table if they are different entities)',
   'batchWizard.step4.reviewableProgress': 'Reviewable {ready}/{total}',
   'batchWizard.step4.backgroundRecognitionRunning': 'Background recognition still running',
   'batchWizard.step4.backgroundRecognitionHint':

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.case_unify_service import (
+    CASE_KEY,
     CASE_REVISION_NOTE_PREFIX,
     SUGGEST_SYSTEM_TASK,
     SUGGESTION_TIMEOUT_PER_ITEM_SEC,
@@ -81,7 +82,10 @@ def collect_case_ledgers(store, job_id: str) -> list[CaseLedger]:
         out.append(CaseLedger(
             item_id=str(it["id"]),
             sort_order=int(it.get("sort_order") or 0),
-            filename=str(it.get("original_filename") or it.get("filename") or it.get("file_id") or ""),
+            # Minor-1：job_items 无文件名列——从 file_store 取（UUID 对用户不可读）
+            filename=str((info or {}).get("original_filename")
+                         or (info or {}).get("filename")
+                         or it.get("file_id") or ""),
             ledger=ledger,
         ))
     return out
@@ -113,19 +117,36 @@ def ledger_fingerprint(ledgers: list[CaseLedger]) -> str:
                 continue
             h.update(json.dumps(
                 [str(e.get("id") or ""), str(e.get("quote") or ""),
-                 str(e.get("action") or ""), str(e.get("replacement") or "")],
+                 str(e.get("action") or ""), str(e.get("replacement") or ""),
+                 str(e.get("page") if isinstance(e.get("page"), int) else "")],
                 ensure_ascii=False,
             ).encode("utf-8"))
     return h.hexdigest()
 
 
-def merge_revisions(existing: list | None, new: list[dict]) -> list[dict]:
-    """逐条目 revisions 合并（同 id 新值覆盖，保序）；保留非本通道条目。"""
-    kept = [r for r in (existing or []) if isinstance(r, dict)
-            and not str(r.get("note") or "").startswith(CASE_REVISION_NOTE_PREFIX)]
+def merge_revisions(existing: list | None, new: list[dict], *, source: str) -> list[dict]:
+    """逐条目 revisions 合并（同 id 新值覆盖，保序）。
+
+    **通道隔离（门⑥ New-2）**：只替换 source 匹配的旧条目（显式 ``source`` 字段，
+    兼容历史按 note 前缀识别的旧条目），**绝不**清除另一通道的修订——此前按 note
+    前缀一刀切会把规则层修订在「接受建议」时整批抹掉。
+    """
+
+    def _is_source(r: dict) -> bool:
+        explicit = str(r.get("source") or "")
+        if explicit:
+            return explicit == source
+        # 兼容无 source 的历史条目：按 note 前缀归到 rule 通道
+        return source == "rule" and str(r.get("note") or "").startswith(CASE_REVISION_NOTE_PREFIX)
+
+    kept = [r for r in (existing or []) if isinstance(r, dict) and not _is_source(r)]
+    tagged = []
+    for r in new:
+        if isinstance(r, dict):
+            tagged.append({**r, "source": source})
     by_id: dict[str, dict] = {}
     order: list[str] = []
-    for r in kept + list(new):
+    for r in kept + tagged:
         rid = str(r.get("id") or "")
         if not rid:
             continue
@@ -135,7 +156,7 @@ def merge_revisions(existing: list | None, new: list[dict]) -> list[dict]:
     return [by_id[rid] for rid in order]
 
 
-def _write_item_revisions(store, revisions_by_item: dict[str, list[dict]]) -> int:
+def _write_item_revisions(store, revisions_by_item: dict[str, list[dict]], *, source: str) -> int:
     """把案级 revisions 合并进各 item 的 review_draft（重建语义，I3/I10）。
 
     * 只对 AWAITING_REVIEW 的 item 写（不复活已 COMPLETED 草稿）；
@@ -157,15 +178,15 @@ def _write_item_revisions(store, revisions_by_item: dict[str, list[dict]]) -> in
             continue
         draft = dict(draft or {})
         draft["agent_md_ledger_revisions"] = merge_revisions(
-            draft.get("agent_md_ledger_revisions"), revs
+            draft.get("agent_md_ledger_revisions"), revs, source=source
         )
         store.save_item_review_draft(item_id, draft)
         written += 1
     return written
 
 
-def _prune_stale_revisions(store, job_id: str) -> None:
-    """清理所有 item 中本通道的旧 revisions（重跑规则层前先清，I3）。"""
+def _prune_stale_revisions(store, job_id: str, *, source: str = "rule") -> None:
+    """清理所有 item 中指定通道的旧 revisions（重跑规则层前先清，I3/New-2）。"""
     from app.services.job_models import JobItemStatus
 
     for it in store.list_items(job_id):
@@ -181,7 +202,7 @@ def _prune_stale_revisions(store, job_id: str) -> None:
         existing = draft.get("agent_md_ledger_revisions")
         if not isinstance(existing, list) or not existing:
             continue
-        cleaned = merge_revisions(existing, [])
+        cleaned = merge_revisions(existing, [], source=source)
         if cleaned != existing:
             draft = dict(draft)
             if cleaned:
@@ -224,11 +245,11 @@ def run_rule_stage(store, job_id: str, *, force: bool = False) -> dict[str, Any]
         raise CaseUnifyError(f"规则层失败：{exc!r}") from exc
 
     # 重建语义：先清本通道旧 revisions，再写新集合（I3）
-    _prune_stale_revisions(store, job_id)
-    written = _write_item_revisions(store, result.revisions_by_item)
+    _prune_stale_revisions(store, job_id, source="rule")
+    written = _write_item_revisions(store, result.revisions_by_item, source="rule")
     accepted_revs = suggestions_as_revisions(state, ledgers)
     if accepted_revs:
-        written += _write_item_revisions(store, accepted_revs)
+        written += _write_item_revisions(store, accepted_revs, source="suggestion")
 
     state = {
         **state,
@@ -288,12 +309,23 @@ def _resolve_suggest_cmd(task_path: Path) -> list[str]:
         cmd = shlex.split(raw) if raw else []
     if not cmd:
         raise CaseUnifyError("AGENT_MD_AGENT_CMD 未配置，无法生成建议")
+    import re
+
     out: list[str] = []
     replaced = False
     task_str = str(task_path)
+    # 生产 wrapper 形状：`... "$(cat /app/app/services/.../账本官任务书.md)"`——
+    # 必须替换**整段 cat 参数**（含全路径），只换文件名会把路径拼成
+    # `/docs//tmp/...`（门⑥ New-1）。正则匹配 `cat <...>账本官任务书.md` 整段。
+    pattern = re.compile(r"cat\s+\S*账本官任务书\.md")
     for part in cmd:
         if isinstance(part, str) and "账本官任务书" in part:
-            out.append(part.replace("账本官任务书.md", task_str))
+            new_part, n = pattern.subn(f"cat {shlex.quote(task_str)}", part)
+            if n == 0:
+                raise CaseUnifyError(
+                    f"命令模板含任务书字样但形状不可识别（未匹配 cat <path>账本官任务书.md）：{part[:80]!r}"
+                )
+            out.append(new_part)
             replaced = True
         else:
             out.append(part)
@@ -370,7 +402,10 @@ def generate_suggestions(store, job_id: str, runtime=None) -> dict[str, Any]:
         error = f"建议生成异常（跳过建议）：{exc!r}"
 
     # 历史保留（I8）：已裁决项进 history，新 pending 替换当前
-    prev = load_case_state(_job_config(store.get_job(job_id)))
+    try:
+        prev = load_case_state(_job_config(store.get_job(job_id)))
+    except Exception:  # noqa: BLE001 - 读失败不能把状态永久停在 running
+        prev = {}
     history = list(prev.get("suggestions_history") or [])
     for s in prev.get("suggestions") or []:
         if isinstance(s, dict) and s.get("status") in ("accepted", "rejected"):
@@ -383,38 +418,17 @@ def generate_suggestions(store, job_id: str, runtime=None) -> dict[str, Any]:
         "suggestions_status": "done" if error is None else "failed",
         "suggestions_generated_at": datetime.now(UTC).isoformat(),
     }
-    store.update_job_config(job_id, save_case_state(_job_config(store.get_job(job_id)), state))
+    try:
+        store.update_job_config(job_id, save_case_state(_job_config(store.get_job(job_id)), state))
+    except Exception:  # noqa: BLE001 - 落库失败也要尽量把状态改回 failed（不永久 running）
+        logger.exception("[case-unify] suggestions state persist failed job=%s", job_id[:8])
+        try:
+            store.merge_job_config(job_id, {CASE_KEY: {**state, "suggestions_status": "failed",
+                                                       "suggestions_error": error or "状态落库失败"}})
+        except Exception:  # noqa: BLE001
+            logger.exception("[case-unify] suggestions state fallback persist failed")
     logger.info(
         "[case-unify] suggestions job=%s count=%d error=%s",
         job_id[:8], len(suggestions), (error or "")[:80],
     )
     return {"status": state["suggestions_status"], "suggestions": suggestions, "error": error}
-
-
-def _extract_json_object(text: str) -> str:
-    """从可能含说明文字的输出里取第一个 JSON 对象（字符串感知括号配平）。"""
-    start = text.find("{")
-    if start < 0:
-        raise ValueError("输出中无 JSON 对象")
-    depth = 0
-    in_str = False
-    escape = False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if in_str:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start:i + 1]
-    raise ValueError("JSON 对象未闭合")

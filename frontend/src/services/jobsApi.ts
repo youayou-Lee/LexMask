@@ -885,7 +885,8 @@ export function getCaseMapping(jobId: string): Promise<CaseMapping> {
 
 export function generateCaseSuggestions(
   jobId: string,
-): Promise<{ status: string; suggestions: CaseSuggestion[]; error?: string | null }> {
+): Promise<{ job_id: string; started: boolean }> {
+  // C4 后台契约：立即返回 started，建议结果经 case-mapping 轮询读取
   return post(`/jobs/${encodeURIComponent(jobId)}/case-suggestions/generate`, {});
 }
 

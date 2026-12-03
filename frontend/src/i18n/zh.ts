@@ -932,6 +932,8 @@ const zhBase: Record<string, string> = {
   'batch.caseMapping.rejected': '已驳回',
   'batch.caseMapping.pendingGuard': '存在未处置建议，确认出稿会被拦截（请先逐条处置）',
   'batch.caseMapping.failedItemsNote': '有 {n} 个文件处理失败（未纳入案级映射，可在任务项重试）',
+  'batch.caseMapping.suggestionsRunning': '建议生成中…（视觉判读可能需要数分钟）',
+  'batch.caseMapping.sameValueNote': '{n} 组不同写法共用同一化名（机构全称/简称按同实体处理；若实为不同实体，请在映射表内手工拆分）',
   'batchWizard.step4.reviewableProgress': '可审阅 {ready}/{total}',
   'batchWizard.step4.backgroundRecognitionRunning': '后台识别仍在进行',
   'batchWizard.step4.backgroundRecognitionHint':

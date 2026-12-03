@@ -566,3 +566,129 @@ def test_single_commit_path_gate_wired(case_env):
         asyncio.run(commit_agent_md_review(store, store.get_job(job_id), item, []))
     assert exc.value.error_code == "CASE_SUGGESTIONS_PENDING"
 
+# ---------------------------------------------------------------------------
+# 8) 增量评审（2026-12-04）：New-1/New-2/Important-2/3 + Minor-2
+# ---------------------------------------------------------------------------
+
+def test_suggest_cmd_replaces_full_wrapper_path(monkeypatch):
+    """New-1：生产 wrapper 形状（cat 全路径账本官任务书）替换后任务书路径正确。"""
+    from app.services.case_unify_orchestrator import _resolve_suggest_cmd
+
+    # .env:10 的真实形状（全路径 cat）
+    monkeypatch.setattr(
+        settings, "AGENT_MD_AGENT_CMD",
+        json.dumps(["bash", "-c",
+                    'cp -f "$AGENT_SOURCE_PATH" 源卷.pdf 2>/dev/null; dsh headless --patch '
+                    '/app/app/services/redact_skill/agent-profile-patch.yml --json '
+                    '"$(cat /app/app/services/redact_skill/docs/账本官任务书.md)" '
+                    '> agent_stdout.log 2>&1', "_"]),
+        raising=False,
+    )
+    task = Path("/tmp/case-unify-x/case_unify_task.md")
+    cmd = _resolve_suggest_cmd(task)
+    flat = " ".join(cmd)
+    assert "账本官任务书" not in flat, f"任务书 token 未替换干净：{flat[-120:]}"
+    assert str(task) in flat
+    # 不得出现拼接废路径（/docs//tmp/...）
+    assert "/docs//tmp" not in flat
+
+
+def test_suggest_cmd_missing_taskbook_token_fails():
+    """New-1 负例：wrapper 无任务书形状 → 显式失败（不静默用错任务书）。"""
+    import app.core.config as cfg
+    from app.services.case_unify_orchestrator import _resolve_suggest_cmd
+
+    saved = cfg.settings.AGENT_MD_AGENT_CMD
+    try:
+        cfg.settings.AGENT_MD_AGENT_CMD = json.dumps(["bash", "-c", "echo hi", "_"])
+        with pytest.raises(cu.CaseUnifyError):
+            _resolve_suggest_cmd(Path("/tmp/t.md"))
+    finally:
+        cfg.settings.AGENT_MD_AGENT_CMD = saved
+
+
+def test_accept_suggestion_keeps_rule_revisions(case_env):
+    """New-2：接受一条**命中不同条目**的建议，不得抹掉同 item 的规则层修订。
+
+    构造：B 卷 E001（甲公司全称，跨文件异值 → 规则层修订）+ E007/E008（丁公司组，
+    accept 建议会改 E008）。断言 E001 的 rule 修订在、E008 的 suggestion 修订也在。
+    """
+    from app.services.case_unify_service import save_case_state, suggestions_as_revisions
+
+    store, fs = case_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH, title="案")
+    _add_item(store, fs, job_id, "f-a", [
+        _entry("E001", "甲公司全称", "某甲1"),
+    ], order=0, filename="A卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    ib = _add_item(store, fs, job_id, "f-b", [
+        _entry("E001", "甲公司全称", "某甲2"),   # 异值 → 规则修订
+        _entry("E007", "丁公司全称", "某丁1", etype="机构"),
+        _entry("E008", "丁公司", "某丁2", etype="机构"),  # accept 建议后 → 某丁1
+    ], order=1, filename="B卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    cu.run_rule_stage(store, job_id)
+    draft_b = store.get_item_review_draft(ib)
+    rule_ids = {str(r.get("id")) for r in draft_b["agent_md_ledger_revisions"]}
+    assert "E001" in rule_ids, f"规则修订未落：{rule_ids}"
+
+    job = store.get_job(job_id)
+    state = load_case_state(cu._job_config(job))
+    state["suggestions"] = [{
+        "id": "s9", "canonical_quote": "丁公司全称", "aliases": ["丁公司"],
+        "evidence": "全称/简称", "confidence": "high", "status": "accepted"}]
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+
+    revs = suggestions_as_revisions(state, cu.collect_case_ledgers(store, job_id))
+    assert revs.get(ib), "建议未命中任何条目（测试构造无效）"
+    cu._write_item_revisions(store, revs, source="suggestion")
+
+    draft_b = store.get_item_review_draft(ib)
+    by_id = {str(r.get("id")): r for r in draft_b["agent_md_ledger_revisions"]}
+    assert "E001" in by_id, "接受建议后规则层修订被抹掉（New-2 回归）"
+    assert by_id.get("E008", {}).get("replacement") == "某丁1", "建议修订未落"
+
+
+def test_suggestions_history_accepted_consumed(case_env):
+    """Important-2：accepted 被移入 history 后仍参与 revisions 重放。"""
+    a = _case("item-a", 0, [
+        _entry("E001", "甲公司全称", "某甲1"),
+        _entry("E002", "甲公司", "某甲2"),
+    ])
+    state = {
+        "suggestions": [],
+        "suggestions_history": [{
+            "id": "h1", "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
+            "evidence": "x", "confidence": "high", "status": "accepted"}],
+    }
+    revs = suggestions_as_revisions(state, [a])
+    assert revs["item-a"][0]["replacement"] == "某甲1"
+
+
+def test_case_mapping_uses_rule_snapshot_when_draft_cleared(api_env):
+    """Important-3：完成态 review_draft 被清空后，案级表仍用规则快照（不回落 base）。"""
+    store, fs = api_env
+    job_id, ia, ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")],
+        [_entry("E001", "甲公司全称", "某甲2")])
+    cu.run_rule_stage(store, job_id)
+    # 模拟 complete_item_review 清空草稿
+    store.clear_item_review_draft(ib)
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    assert resp.status_code == 200
+    rows = [r for r in resp.json()["rows"] if "甲公司全称" in r["original_text"]]
+    assert len(rows) == 1 and rows[0]["replacement"] == "某甲1", "完成态回落基础值（Important-3 回归）"
+
+
+def test_fingerprint_page_change_triggers_rerun(case_env):
+    """Minor-2：page（D7 tie-break 输入）变化必换指纹。"""
+    store, fs = case_env
+    job_id, _ia, _ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司", "某甲5", page=5)],
+        [_entry("E001", "甲公司", "某甲1", page=1)])
+    first = cu.run_rule_stage(store, job_id)
+    assert first["status"] == "done"
+    # 仅翻页（四元组不变）
+    fs["f-a"]["agent_md_draft"]["ledger"] = _ledger([_entry("E001", "甲公司", "某甲5", page=0)])
+    fs["f-b"]["agent_md_draft"]["ledger"] = _ledger([_entry("E001", "甲公司", "某甲1", page=9)])
+    again = cu.run_rule_stage(store, job_id)
+    assert again["status"] == "done", "page 变化未触发重跑（指纹漏 page）"
+

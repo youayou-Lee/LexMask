@@ -56,18 +56,23 @@ describe('CaseMappingPanel', () => {
   });
 
   it('生成建议后逐条 accept 调后端并刷新', async () => {
-    generateCaseSuggestions.mockResolvedValue({
-      status: 'done',
-      suggestions: [
-        {
-          id: 's1',
-          canonical_quote: '甲公司全称',
-          aliases: ['甲公司'],
-          evidence: '简称写法',
-          confidence: 'high',
-          status: 'pending',
-        },
-      ],
+    const suggestion = {
+      id: 's1',
+      canonical_quote: '甲公司全称',
+      aliases: ['甲公司'],
+      evidence: '简称写法',
+      confidence: 'high' as const,
+      status: 'pending' as const,
+    };
+    // C4 后台契约：generate 立即返回 started；完成态经 case-mapping 轮询读取
+    generateCaseSuggestions.mockImplementation(async () => {
+      getCaseMapping.mockResolvedValue({
+        ...MAPPING,
+        suggestions_status: 'done',
+        suggestions: [suggestion],
+        pending_suggestions: 1,
+      });
+      return { job_id: 'j1', started: true };
     });
     decideCaseSuggestion.mockResolvedValue({ job_id: 'j1', suggestion_id: 's1', status: 'accepted' });
 

@@ -68,15 +68,12 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     setBusy(true);
     setError(null);
     try {
-      const out = await generateCaseSuggestions(jobId);
-      if (Array.isArray(out.suggestions) && out.suggestions.length > 0) {
-        setSuggestions(out.suggestions);
-      }
-      // C4 后台契约：started=true 时轮询 suggestions_status，直到非 running
-      for (let i = 0; i < 100; i += 1) {
+      await generateCaseSuggestions(jobId);
+      // C4 后台契约：started=true，轮询 suggestions_status 直到非 running
+      for (let i = 0; i < 600; i += 1) {
         const mapping = await load({ keepNonEmptySuggestions: true });
         if (!mapping || mapping.suggestions_status !== 'running') break;
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -153,6 +150,22 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
           )}
           {state === 'ready' && (
             <>
+              {data?.suggestions_status === 'running' && (
+                <p className="mb-2 text-xs text-slate-500" data-testid="case-suggestions-running">
+                  {t('batch.caseMapping.suggestionsRunning')}
+                </p>
+              )}
+              {(data?.same_value_groups?.length ?? 0) > 0 && (
+                <p
+                  className="mb-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800"
+                  data-testid="case-mapping-same-value-groups"
+                >
+                  {t('batch.caseMapping.sameValueNote').replace(
+                    '{n}',
+                    String(data?.same_value_groups?.length ?? 0),
+                  )}
+                </p>
+              )}
               {(data?.failed_items?.length ?? 0) > 0 && (
                 <p
                   className="mb-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
@@ -212,7 +225,7 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
                     type="button"
                     className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     onClick={onGenerate}
-                    disabled={busy}
+                    disabled={busy || data?.suggestions_status === 'running'}
                     data-testid="case-suggestions-generate"
                   >
                     {busy ? t('batch.caseMapping.generating') : t('batch.caseMapping.generate')}
@@ -223,7 +236,9 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
                     {t('batch.caseMapping.suggestionsFailed')}{data.suggestions_error ?? ''}
                   </p>
                 )}
-                {suggestions.length === 0 && data?.suggestions_status !== 'failed' && (
+                {suggestions.length === 0
+                  && data?.suggestions_status !== 'failed'
+                  && data?.suggestions_status !== 'running' && (
                   <p className="text-xs text-slate-500">{t('batch.caseMapping.suggestionsEmpty')}</p>
                 )}
                 {suggestions.map((s) => (

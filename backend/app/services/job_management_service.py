@@ -1261,9 +1261,17 @@ def get_agent_md_mapping(store: JobStore, job_id: str, item_id: str) -> dict[str
         elif action == "custom":
             target["replacement"] = str(d.get("replacement") or target["replacement"])
             target["excluded"] = False
+    # 门⑥ Important-4：展示面与出稿面一致——用户在 decisions 里显式改判过的 id，
+    # 案级 revisions 不再覆盖（commit 侧同口径 _drop_decided_revisions）。
+    _decided_ids = {
+        str(d.get("id")) for d in (saved.get("agent_md_decisions") or [])
+        if isinstance(d, dict) and d.get("id")
+    }
     for r in saved.get("agent_md_ledger_revisions") or []:
         target = by_id.get(str(r.get("id")))
         if target is None:
+            continue
+        if str(r.get("id")) in _decided_ids:
             continue
         action = r.get("action")
         if action not in ("mask", "pseudonym", "keep"):
@@ -1400,10 +1408,14 @@ def save_review_draft(store: JobStore, job_id: str, item_id: str, payload: dict)
     # 门⑥ C5：payload 未携带 agent_md_ledger_revisions 时保留草稿里已有的（案级通道
     # 维护的修订不能被 UI autosave 整份覆盖擦除）；payload 显式携带则以 payload 为准。
     merged = dict(payload or {})
+    existing = store.get_item_review_draft(item_id) or {}
     if not merged.get("agent_md_ledger_revisions"):
-        existing = store.get_item_review_draft(item_id) or {}
         if existing.get("agent_md_ledger_revisions"):
             merged["agent_md_ledger_revisions"] = existing["agent_md_ledger_revisions"]
+    # 门⑥ Minor-6：同机制保护 decisions——autosave 只带当前会话 edits，切文件返回后
+    # payload decisions 为空会清掉已存决策（#375 既有问题，与本修复同机制）。
+    if not merged.get("agent_md_decisions") and existing.get("agent_md_decisions"):
+        merged["agent_md_decisions"] = existing["agent_md_decisions"]
     store.save_item_review_draft(item_id, merged)
     store.touch_job_updated(job_id)
     return review_draft_response(store, item_id)
@@ -1619,7 +1631,17 @@ def _assert_case_unify_ready(store, job: dict[str, Any]) -> None:
     from app.services.case_unify_service import load_case_state, pending_suggestion_count
 
     if str(job.get("job_type") or "") == "agent_batch":
-        ensure_rule_stage(store, job)  # C1 兜底：refresh 钩子未跑（如历史 job）时补跑
+        from app.services.case_unify_orchestrator import CaseUnifyError
+
+        try:
+            ensure_rule_stage(store, job)  # C1 兜底：refresh 钩子未跑（如历史 job）时补跑
+        except CaseUnifyError as exc:
+            # Important-6：规则层失败必须是 409 机读码（此前首请求 500、重试才 409）
+            raise AppError(
+                status_code=409,
+                error_code="CASE_UNIFY_FAILED",
+                message=f"案级归一规则层失败，未出稿：{exc}",
+            ) from exc
     state = load_case_state(_job_config(job))
     if not state:
         return

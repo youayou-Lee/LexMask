@@ -722,10 +722,15 @@ async def get_case_mapping(
     state = cu.load_case_state(cu._job_config(job))
     failed_items = cu.collect_failed_items(store, job_id)
 
-    # I4：套 revisions 投影后再聚合
+    # I4/Important-3：套 revisions 投影后再聚合。revisions 来源=规则层状态快照
+    # （state.rule.revisions_by_item，完成态 review_draft 被清空后仍有效）+ 草稿合并。
     agg: dict[str, dict[str, Any]] = {}
+    rule_revs_by_item = (state.get("rule") or {}).get("revisions_by_item") or {}
     for case in ledgers:
-        revisions = {}
+        revisions: dict[str, dict] = {}
+        for r in rule_revs_by_item.get(case.item_id) or []:
+            if isinstance(r, dict) and r.get("id"):
+                revisions[str(r["id"])] = r
         try:
             draft = store.get_item_review_draft(case.item_id) or {}
         except KeyError:
@@ -734,8 +739,8 @@ async def get_case_mapping(
             if isinstance(r, dict) and r.get("id"):
                 revisions[str(r["id"])] = r
         for e in (case.ledger.get("entries") or []):
-            if not isinstance(e, dict) or e.get("action") == "keep":
-                continue
+            if not isinstance(e, dict) or e.get("action") in ("keep", "describe"):
+                continue  # describe=图块说明（长文本），案级表噪音（门⑥ Minor-3）
             eid = str(e.get("id") or "")
             action = str(e.get("action") or "")
             rep = e.get("replacement")
@@ -1046,6 +1051,11 @@ async def approve_item_review(
     reviewer: str = "local",
 ) -> dict[str, Any]:
     job = store.get_job(job_id)
+    try:
+        # Important-7：先 owner 后 job_type（否则非归属者可探测 job 类型存在性）
+        _jms.assert_job_owner(job, owner_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     if str((job or {}).get("job_type") or "") == "agent_batch":
         raise AppError(
             status_code=409,
@@ -1053,7 +1063,6 @@ async def approve_item_review(
             message="供料批量的确认走映射表确认（单条/一键），不支持裸审批出码",
         )
     try:
-        _jms.assert_job_owner(job, owner_id)
         return _jms.approve_review(store, job_id, item_id, reviewer=owner_id or reviewer)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

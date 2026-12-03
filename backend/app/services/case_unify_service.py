@@ -95,23 +95,24 @@ def rule_unify(ledgers: list[CaseLedger]) -> RuleUnifyResult:
     ordered = sorted(ledgers, key=lambda c: (c.sort_order, c.item_id))
 
     # ① canonical：同 quote 按 D7 tie-break=(实体首现页, 文件序) 排序取首值
-    quote_groups: dict[str, list[tuple[int, int, dict]]] = {}
+    quote_groups: dict[str, list[tuple[int, int, CaseLedger, dict]]] = {}
     for case in ordered:
         for e in _live_entries(case.ledger):
             q = str(e.get("quote") or "")
             if not q:
                 continue
             page = e.get("page") if isinstance(e.get("page"), int) else 10**9
-            quote_groups.setdefault(q, []).append((page, case.sort_order, e))
+            quote_groups.setdefault(q, []).append((page, case.sort_order, case, e))
     canonical: dict[str, tuple[str, str | None]] = {}
     for q, lst in quote_groups.items():
         lst.sort(key=lambda t: (t[0], t[1]))
-        first = lst[0][2]
+        _first_case = lst[0][2]
+        first = lst[0][3]
         first_action = str(first.get("action") or "")
         first_rep = first.get("replacement")
         first_rep_s = first_rep if isinstance(first_rep, str) else None
         canonical[q] = (first_action, first_rep_s)
-        for _page, _order, e2 in lst[1:]:
+        for _page, _order, case2, e2 in lst[1:]:
             a2 = str(e2.get("action") or "")
             r2 = e2.get("replacement")
             r2s = r2 if isinstance(r2, str) else None
@@ -123,6 +124,7 @@ def rule_unify(ledgers: list[CaseLedger]) -> RuleUnifyResult:
                 "quote": q,
                 "kept": {"action": first_action, "replacement": first_rep_s},
                 "dropped": {"action": a2, "replacement": r2s},
+                "item_id": case2.item_id,
                 "entry_id": e2.get("id"),
                 "reason": "same_quote_diff_value",
             })
@@ -377,10 +379,15 @@ def suggestions_as_revisions(
     （canonical 缺账本时取 aliases 首条）。只改 replacement 不改 action；keep 条目
     不参与（无替换值）。
     """
-    accepted = [
-        s for s in (state.get("suggestions") or [])
-        if isinstance(s, dict) and s.get("status") == "accepted"
-    ]
+    # Important-2：已裁决项可能已被移入 suggestions_history（重生成建议时）——
+    # 两处合并消费；按 (canonical_quote, aliases) 去重（history 旧 → 当前新，新者生效）。
+    accepted_by_key: dict[tuple, dict] = {}
+    for s in list(state.get("suggestions_history") or []) + list(state.get("suggestions") or []):
+        if not (isinstance(s, dict) and s.get("status") == "accepted"):
+            continue
+        key = (str(s.get("canonical_quote") or ""), tuple(s.get("aliases") or []))
+        accepted_by_key[key] = s
+    accepted = list(accepted_by_key.values())
     if not accepted:
         return {}
     quote_map: dict[str, tuple[str, str | None]] = {}
