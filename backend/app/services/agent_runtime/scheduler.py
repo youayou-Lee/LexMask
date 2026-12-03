@@ -107,6 +107,9 @@ def _agent_env(spec: dict[str, Any]) -> dict[str, str]:
     env["AGENT_PAGES"] = str(spec.get("pages") or 0)
     # Issue#385：源卷路径（疑值看图渲染源；缺省空 = wrapper 不拷贝，看图 fallback zip_extracted）
     env["AGENT_SOURCE_PATH"] = str(spec.get("source_path") or "")
+    # Issue#401：原件对齐双输入——页图目录 + 对齐底稿落点（缺省空 = 任务书按纯 OCR 口径）
+    env["AGENT_PAGE_IMAGES_DIR"] = str(spec.get("page_images_dir") or "")
+    env["AGENT_ALIGNED_MD_PATH"] = str(spec.get("aligned_md_path") or "")
     return env
 
 

@@ -40,7 +40,22 @@ from app.services.agent_runtime.events import reset_stats as _reset_event_stats
 from app.services.task_queue import SimpleTaskQueue, TaskItem
 
 
+def _write_real_pdf(path):
+    """fitz 生成单页迷你 PDF（#401 页图渲染 fail-closed 需要真实可解析源卷）。"""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "hello")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
 @pytest.fixture(autouse=True)
+
+
+
 def _isolate_event_stats():
     """写入器计数是模块级全局——每例前后归零，避免跨例污染。"""
     _reset_event_stats()
@@ -409,7 +424,7 @@ def test_run_agent_md_skill_branch_full_chain(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(parse_mod, "parse_file", _fake_parse(tmp_path))
 
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
 
     store = _MiniStore()
     queue = SimpleTaskQueue(concurrency=1)
@@ -481,7 +496,7 @@ def test_run_agent_md_skill_branch_unconfigured_agent_fails(monkeypatch, tmp_pat
     monkeypatch.setattr(agent_md_batch, "run_agent_md_stage1", _boom_stage1)
 
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     store = _MiniStore()
     queue = SimpleTaskQueue(concurrency=1)
     queue._get_store = lambda: store
@@ -521,7 +536,7 @@ def test_run_agent_md_skill_branch_agent_failure_is_explicit(monkeypatch, tmp_pa
     )
 
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     store = _MiniStore()
     queue = SimpleTaskQueue(concurrency=1)
     queue._get_store = lambda: store

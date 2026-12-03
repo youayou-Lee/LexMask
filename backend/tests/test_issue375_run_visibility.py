@@ -45,7 +45,24 @@ from app.services.redact_skill.parse import ParseError
 # 夹具
 # ---------------------------------------------------------------------------
 
+
+
+def _write_real_pdf(path):
+    """fitz 生成单页迷你 PDF（#401 页图渲染 fail-closed 需要真实可解析源卷）。"""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "hello")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
 @pytest.fixture(autouse=True)
+
+
+
 def _event_stats_isolation():
     _reset_event_stats()
     yield
@@ -263,7 +280,7 @@ def test_run_events_read_api_engine_from_skill_draft(api_env):
     fs = fms.FileStoreDB(str(api_env["tmp"] / "file_store.sqlite3"))
     api_env["monkeypatch"].setattr(fms, "file_store", fs)
     src = api_env["tmp"] / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 synthetic")
+    _write_real_pdf(src)
     fs.set("file-0", {
         "file_id": "file-0", "file_path": str(src), "file_type": "pdf",
         "owner_id": username, "original_filename": src.name,
@@ -330,7 +347,7 @@ def _run_engine(tmp_path: Path, monkeypatch, *, parse_fn, runtime, apply_ok=True
     monkeypatch.setattr(settings, "AGENT_MD_RUN_DIR", "", raising=False)
     events = RunEventStore(root=str(tmp_path / "agent_runs"))
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 synthetic")
+    _write_real_pdf(src)
     file_info = {"file_id": "f", "file_path": str(src), "file_type": "pdf"}
 
     if not apply_ok:

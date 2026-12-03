@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-03（Issue#401）
+
+- **feat：供料线「原件对齐」升级——VLM 逐页对齐原件 + 图块 describe 文字说明 + 验收锚换原件（#401，撤销 #360「MinerU 边界」裁定）**——① **原件对齐双输入**：解析后源卷逐页渲染 `page_images/pNNN.png`（`parse.render_page_images`，150dpi；**D6 fail-closed**：源卷缺失/单页渲染失败=显式失败 `PAGE_RENDER_FAILED` 禁静默回落纯 OCR；非 PDF=显式降级事件 `PAGE_RENDER_SKIPPED_NON_PDF`，格式契约 #196 不倒退）；账本官任务书升级：逐页「页图+OCR」双输入产出**结构对齐底稿 `原文-aligned.md`**（页眉/印章/签名分块拆出不再糊进正文、内容以页图为真值、图块占位符原样保留）+ **对齐守恒闸**（页标记序列与原文不一致 → `ALIGNED_PAGES_MISMATCH` 显式失败）。② **图块 describe 条目**：`ALLOWED_ACTIONS` 增 `describe`（quote=图块占位符整行、replacement=内容文字说明，非等长）；**D3 fail-closed**：说明文本含任何账本原文 → 替换值撞引文拒绝；**图块覆盖闸（spec≥2.2 版本门槛，历史账本零回归）**：每个图块占位符必须恰有 describe 条目，漏一个整卷失败；产物零死链占位符（原位文字说明替代，用户裁定产物不带图片文件）。③ **验收锚换原件**：复核包新增 `source_anchor="original"` + 逐页 `product_page.txt`（原件页图×产物分页并列）+ **「原件有而产物无」页级机器判据 `missing_pages`**；OCR 前后对照保留为第二判据。④ 映射表 v2/还原全兼容（describe 走 #402 provenance span，还原说明→占位符逐字节可逆）；事件 schema `stage_done` 增可选 `code`（降级披露面，读侧白名单不收即静默违 D6）；run_summary 记 `page_images`/`aligned` 元数据。测试：新增 `test_issue401_source_grounding.py` 14 例（渲染 fail-closed/非 PDF 降级/describe 正反例/覆盖闸 2.2 版本门槛/守恒闸/全链含对齐底稿+describe 还原闭环/复核包锚/env 注入）；存量 skill 线集成测试夹具假 PDF 换 fitz 真迷你 PDF（渲染闸需要）；全量 **3891 passed / 0 failed**（净 +16）。部署项（验收窗口执行，不随本 PR 代码）：产线 MinerU 档位切 standard 并 compose 固化（防 compose up 回 flash 旧坑，D4）。
+
+## 2026-12-03（Issue#402）
+
 ## 2026-12-03（Issue#402）
 
 - **fix：还原一对多零还原——逐出现 provenance 位置回放 + 边界误伤同修（#402，复现卷实测 101 处机构化名 100% 残留）**——根因链=skill「同相化名」约定（全称+简称共值）× 映射表 v2 按值合并（#392）× restore safe「一对多不猜」⇒ 化名整体零还原；修复=apply_ledger 落盘逐出现 provenance（脱敏 md 坐标系 span 表 + 成品 md_sha256，对账门：模拟≠产物则 provenance 缺席退化为值级形状），映射表 v2 内嵌 `items[].occurrences`+顶层 `md_sha256`（历史表形状零回归），restore 新增 span 回放优先路径（逐 span 内容校验全过才按位回放——一对多在 span 粒度消失，每 span 唯一条目；sha 仅快门参考、失配但全命中仍回放；任一失配/声明残缺 → 整卷回退值级 safe 并披露 `fallback_reason`/`spans_used`，绝不部分回放）；digit-ended 边界误伤（化名后接「代/清」被防吞吃判据跳过并误报 unknown）由位置回放自然消除。**复现卷 E2E：132 span（31 mask+101 化名）逐字节=原文、ambiguous 98→0；真实旧映射表行为对齐 oracle 逐位一致（5 keys/98 occ/非回退语义）**。三口径等价：一键还原（restore_entry 透传新字段）/上传式 restore/`backend/scripts/restore_md.py`（升 v2 严格路由，此前只走宽松 normalize_mapping）/离线 `redact_skill/restore.py` 同契约同过；私有仓 `scripts/redact-skill/apply_ledger.py`+《账本格式契约》同步。测试：新增 `test_issue402_restore_provenance.py` 24 例（对账门/内嵌/四道裁决/一对多精确还原/sha 失配仍回放/span 篡改回退/三口径/离线同契约），#392 一对多测试按新契约改钉（精确还原取代 ambiguous——ambiguous 语义保留给历史表），全量 3871 passed 零回归。

@@ -280,6 +280,28 @@ async def run_skill_engine(
     if not pages:
         pages = count_middle_pages(run_dir / "middle.json")
     events.append(event_key, "stage_done", stage="parse", pages=pages, ms=parse_ms)
+
+    # ①.5 原件对齐输入（Issue#401）：源卷逐页渲染 page_images/pNNN.png。
+    # D6 fail-closed：源卷缺失/单页渲染失败 = 显式失败（禁静默回落纯 OCR 流）；
+    # 非 PDF（fitz 能力边界）= 显式降级事件（格式支持是 #196 契约，不倒退）。
+    page_images_dir = run_dir / "page_images"
+    from app.services.redact_skill.parse import ParseError, render_page_images
+    try:
+        rendered = await asyncio.to_thread(render_page_images, Path(src), run_dir)
+    except ParseError as exc:
+        events.append(event_key, "stage_failed", stage="parse",
+                      code="PAGE_RENDER_FAILED", ms=int((time.perf_counter() - t0) * 1000))
+        events.append(event_key, "run_failed", stage="parse", code="PAGE_RENDER_FAILED")
+        raise AgentRuntimeError(
+            f"agent_runtime_failed: PAGE_RENDER_FAILED {exc}", code="PAGE_RENDER_FAILED",
+        ) from exc
+    if rendered.get("rendered"):
+        events.append(event_key, "stage_done", stage="page_render",
+                      pages=len(rendered.get("page_images") or []), ms=0)
+    else:
+        # 非 PDF：显式降级披露（禁静默；账本官按纯 OCR 口径跑）
+        events.append(event_key, "stage_done", stage="page_render",
+                      pages=0, ms=0, code="PAGE_RENDER_SKIPPED_NON_PDF")
     _emit("parse", 1, 1, "agent_md_parse_done")
 
     # ② 判读（agent 进程；未配置 → AgentNotConfiguredError，fail-closed）
@@ -289,6 +311,9 @@ async def run_skill_engine(
         "md_path": str(run_dir / "原文.md"),
         # Issue#385：源卷路径注入（疑值看图 fitz 渲染源；harness wrapper 拷进 run 目录）
         "source_path": str(src),
+        # Issue#401：原件对齐双输入（页图目录 + 对齐底稿落点）
+        "page_images_dir": str(page_images_dir),
+        "aligned_md_path": str(run_dir / "原文-aligned.md"),
         "ledger_path": str(ledger_path),
         "spec_version": str(summary.get("spec_version") or "1.0"),
         "pages": pages,
@@ -323,11 +348,36 @@ async def run_skill_engine(
     agent_ms = _agent_ms(result)
     _emit("ledger", 1, 1, "agent_md_ledger_done")
 
+    # ②.5 原件对齐守恒闸（Issue#401 D6）：agent 产出对齐底稿时，页标记序列必须与
+    # OCR 原文完全一致——缺页/多页/乱序 = 对齐底稿不可信，fail-closed 显式失败。
+    aligned_path = run_dir / "原文-aligned.md"
+    md_for_apply = run_dir / "原文.md"
+    if aligned_path.is_file():
+        import re as _re
+
+        _marks = _re.compile(r"<!--\s*page \d+ of \d+\s*-->")
+        aligned_text = aligned_path.read_text(encoding="utf-8")
+        orig_text = (run_dir / "原文.md").read_text(encoding="utf-8")
+        if not aligned_text.strip():
+            events.append(event_key, "stage_failed", stage="ledger", code="ALIGNED_EMPTY")
+            events.append(event_key, "run_failed", stage="ledger", code="ALIGNED_EMPTY")
+            raise AgentRuntimeError(
+                "agent_runtime_failed: ALIGNED_EMPTY（对齐底稿为空）", code="ALIGNED_EMPTY",
+            )
+        if _marks.findall(aligned_text) != _marks.findall(orig_text):
+            events.append(event_key, "stage_failed", stage="ledger", code="ALIGNED_PAGES_MISMATCH")
+            events.append(event_key, "run_failed", stage="ledger", code="ALIGNED_PAGES_MISMATCH")
+            raise AgentRuntimeError(
+                "agent_runtime_failed: ALIGNED_PAGES_MISMATCH（对齐底稿页标记与原文不一致）",
+                code="ALIGNED_PAGES_MISMATCH",
+            )
+        md_for_apply = aligned_path  # 账本与改文都在对齐底稿上跑（原件对齐语义）
+
     # ③ 自检（确定性改文，fail-closed 12 项）
     _emit("apply", 0, 1, "agent_md_apply_running")
     t0 = time.perf_counter()
     try:
-        report = await asyncio.to_thread(apply_ledger, run_dir / "原文.md", ledger_path, run_dir)
+        report = await asyncio.to_thread(apply_ledger, md_for_apply, ledger_path, run_dir)
     except Exception as exc:  # noqa: BLE001 - 自检不过/任何异常先补失败事件再原样上抛
         _fail_events("apply", _apply_code(exc), t0)
         raise
@@ -339,7 +389,7 @@ async def run_skill_engine(
     _emit("apply", 1, 1, "agent_md_apply_done")
 
     total_ms = int((time.perf_counter() - started) * 1000)
-    structured_md = (run_dir / "原文.md").read_text(encoding="utf-8")
+    structured_md = md_for_apply.read_text(encoding="utf-8")
     return {
         "carrier": "mineru",
         "created_at": _now_iso(),
@@ -367,6 +417,9 @@ async def run_skill_engine(
             "parse_ms": parse_ms,
             "agent_ms": agent_ms,
             "apply_ms": apply_ms,
+            # Issue#401 原件对齐元数据（页图数 / 是否走对齐底稿）
+            "page_images": len(rendered.get("page_images") or []),
+            "aligned": md_for_apply.name == "原文-aligned.md",
             "total_ms": total_ms,
             "warnings": report.get("warnings") or [],
             "outputs": report.get("outputs") or {},
@@ -415,11 +468,14 @@ def commit_skill_ledger_item(
     else:
         ws = run_dir
     try:
-        md_path = ws / "原文.md"
+        md_path = ws / "原文-aligned.md"
         if not md_path.is_file():
-            # run 目录被清理/迁移：以草稿快照为准重建改文载体（快照即引擎当时产物）
-            md_path = ws / "原文-审阅快照.md"
-            md_path.write_text(str(draft.get("structured_md") or ""), encoding="utf-8")
+            # 非对齐底稿卷（历史/非 PDF）：改文载体 = OCR 原文；run 目录被清理/迁移时
+            # 以草稿快照为准重建（快照即引擎当时产物）
+            md_path = ws / "原文.md"
+            if not md_path.is_file():
+                md_path = ws / "原文-审阅快照.md"
+                md_path.write_text(str(draft.get("structured_md") or ""), encoding="utf-8")
         confirmed_path = ws / "ledger.confirmed.json"
         confirmed_path.write_text(
             json.dumps(confirmed, ensure_ascii=False, indent=2), encoding="utf-8")

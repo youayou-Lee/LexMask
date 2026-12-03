@@ -54,6 +54,18 @@ print("fake agent done")
 MD_TEXT = "# 执行情况报告\n\n申请人张三，身份证号330102198804125512，于2023年5月1日转入。\n"
 
 
+def _write_real_pdf(path: Path) -> Path:
+    """fitz 生成单页迷你 PDF（页图渲染 fail-closed 需要真实可解析源卷）。"""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "hello")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
 def _write_fake_agent(tmp_path: Path) -> Path:
     p = tmp_path / "fake_agent.py"
     p.write_text(FAKE_AGENT, encoding="utf-8")
@@ -135,7 +147,7 @@ def skill_service(monkeypatch, tmp_path):
 def test_skill_branch_full_chain_fake_agent(monkeypatch, tmp_path, skill_service):
     """flag=skill：假 agent 全链 → 任务态带同批量线草稿契约（形态逐键钉住）。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
 
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     assert task.state == TaskState.MAPPING_READY
@@ -166,7 +178,7 @@ def test_skill_branch_full_chain_fake_agent(monkeypatch, tmp_path, skill_service
 def test_skill_branch_mapping_carries_audit_fields(skill_service, tmp_path):
     """映射项带审计三件套（action/page/note）——「为什么没打」数据在位。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     by_id = {m.id: m for m in task.mapping}
     assert by_id["E001"].action == "pseudonym"
@@ -237,7 +249,7 @@ def test_skill_agent_unconfigured_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(parse_mod, "parse_file", _fake_parse(tmp_path))
     svc = _service(tmp_path)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = svc.create_task_nowait(str(src), "卷.pdf")
     assert task.state == TaskState.FAILED
     assert task.message.startswith("AGENT_NOT_CONFIGURED")
@@ -247,7 +259,7 @@ def test_skill_agent_unconfigured_fails_closed(monkeypatch, tmp_path):
 def test_skill_payload_roundtrip_persists_ledger_and_engine(skill_service, tmp_path):
     """重启恢复：payload 序列化/反序列化保真 ledger/run_summary/engine/mapping 审计字段。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
 
     payload = AgentMdPipelineService._serialize_payload(task)
@@ -291,7 +303,7 @@ def test_skill_confirm_writes_v2_artifacts_and_roundtrips(monkeypatch, tmp_path,
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
 
     done = skill_service.confirm_nowait(task.task_id, [{"id": "E001", "action": "exclude"}])
@@ -322,7 +334,7 @@ def test_skill_confirm_default_replaces_all(monkeypatch, tmp_path, skill_service
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     done = skill_service.confirm_nowait(task.task_id, [])
     md = Path(fs[done.output_file_id]["output_path"]).read_text(encoding="utf-8")
@@ -337,7 +349,7 @@ def test_skill_confirm_ledger_violation_fails_closed(monkeypatch, tmp_path, skil
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     out_dir = tmp_path / "out"
     done = skill_service.confirm_nowait(
@@ -395,7 +407,7 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
 
     svc = _service(tmp_path)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = svc.create_task_nowait(str(src), "卷.pdf")
     done = svc.confirm_nowait(task.task_id, [])
     assert done.state == TaskState.COMPLETED
