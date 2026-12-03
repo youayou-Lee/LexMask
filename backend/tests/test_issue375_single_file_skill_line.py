@@ -35,7 +35,7 @@ FAKE_AGENT = '''\
 import json, os, sys
 ledger = {
     "ledger_version": "1.0",
-    "spec_version": "1.0",
+    "spec_version": "2.2",
     "source_file": "卷.pdf",
     "entries": [
         {"id": "E001", "quote": "张三", "page": 1, "location": "正文",
@@ -45,6 +45,9 @@ ledger = {
          "note": "出生日期中段"},
     ],
 }
+aligned_path = os.environ.get("AGENT_ALIGNED_MD_PATH") or ""
+if aligned_path:
+    open(aligned_path, "w", encoding="utf-8").write(open(os.environ["AGENT_MD_PATH"], encoding="utf-8").read())
 path = os.environ["AGENT_LEDGER_PATH"]
 with open(path, "w", encoding="utf-8") as f:
     json.dump(ledger, f, ensure_ascii=False)
@@ -52,6 +55,18 @@ print("fake agent done")
 '''
 
 MD_TEXT = "# 执行情况报告\n\n申请人张三，身份证号330102198804125512，于2023年5月1日转入。\n"
+
+
+def _write_real_pdf(path: Path) -> Path:
+    """fitz 生成单页迷你 PDF（页图渲染 fail-closed 需要真实可解析源卷）。"""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "hello")
+    doc.save(str(path))
+    doc.close()
+    return path
 
 
 def _write_fake_agent(tmp_path: Path) -> Path:
@@ -135,7 +150,7 @@ def skill_service(monkeypatch, tmp_path):
 def test_skill_branch_full_chain_fake_agent(monkeypatch, tmp_path, skill_service):
     """flag=skill：假 agent 全链 → 任务态带同批量线草稿契约（形态逐键钉住）。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
 
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     assert task.state == TaskState.MAPPING_READY
@@ -166,7 +181,7 @@ def test_skill_branch_full_chain_fake_agent(monkeypatch, tmp_path, skill_service
 def test_skill_branch_mapping_carries_audit_fields(skill_service, tmp_path):
     """映射项带审计三件套（action/page/note）——「为什么没打」数据在位。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     by_id = {m.id: m for m in task.mapping}
     assert by_id["E001"].action == "pseudonym"
@@ -237,7 +252,7 @@ def test_skill_agent_unconfigured_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(parse_mod, "parse_file", _fake_parse(tmp_path))
     svc = _service(tmp_path)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = svc.create_task_nowait(str(src), "卷.pdf")
     assert task.state == TaskState.FAILED
     assert task.message.startswith("AGENT_NOT_CONFIGURED")
@@ -247,7 +262,7 @@ def test_skill_agent_unconfigured_fails_closed(monkeypatch, tmp_path):
 def test_skill_payload_roundtrip_persists_ledger_and_engine(skill_service, tmp_path):
     """重启恢复：payload 序列化/反序列化保真 ledger/run_summary/engine/mapping 审计字段。"""
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
 
     payload = AgentMdPipelineService._serialize_payload(task)
@@ -291,18 +306,18 @@ def test_skill_confirm_writes_v2_artifacts_and_roundtrips(monkeypatch, tmp_path,
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
 
     done = skill_service.confirm_nowait(task.task_id, [{"id": "E001", "action": "exclude"}])
-    assert done.state == TaskState.COMPLETED and done.output_file_id
+    assert done.state == TaskState.COMPLETED, f"{done.message} | {done.output_file_id}"
 
     record = fs[done.output_file_id]
     assert record["upload_source"] == "agent_md"
     assert record["vl_md_meta"]["engine"] == "skill"
     mapping_doc = json.loads(Path(record["vl_md_meta"]["mapping_path"]).read_text(encoding="utf-8"))
     assert mapping_doc["engine"] == "skill"
-    assert mapping_doc["spec_version"] == "1.0"
+    assert mapping_doc["spec_version"] == "2.2"
     by_id = {i["id"]: i for i in mapping_doc["items"]}
     assert by_id["E001"]["excluded"] is True and by_id["E001"]["replacement"] is None
     assert by_id["E002"]["replacement"] == "330102********5512"
@@ -322,7 +337,7 @@ def test_skill_confirm_default_replaces_all(monkeypatch, tmp_path, skill_service
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     done = skill_service.confirm_nowait(task.task_id, [])
     md = Path(fs[done.output_file_id]["output_path"]).read_text(encoding="utf-8")
@@ -337,12 +352,12 @@ def test_skill_confirm_ledger_violation_fails_closed(monkeypatch, tmp_path, skil
     fs = _FakeFileStore()
     monkeypatch.setattr(fms, "file_store", fs)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
     out_dir = tmp_path / "out"
     done = skill_service.confirm_nowait(
         task.task_id, [{"id": "E001", "action": "custom", "replacement": "张三"}])
-    assert done.state == TaskState.FAILED
+    assert done.state == TaskState.FAILED, done.message
     assert done.message  # 人话/机读原因在场
     assert not list(out_dir.rglob("*脱敏MD*"))
 
@@ -361,7 +376,7 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
 
     ambiguous_md = "# 报告\n\n周阿四与周四私系同一人。\n"
     ambiguous_ledger = {
-        "ledger_version": "1.0", "spec_version": "1.0", "source_file": "卷.pdf",
+        "ledger_version": "1.0", "spec_version": "2.2", "source_file": "卷.pdf",
         "entries": [
             {"id": "E001", "quote": "周阿四", "page": 1, "location": "正文",
              "type": "人名", "action": "pseudonym", "replacement": "周某4", "note": "写法一"},
@@ -381,7 +396,10 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
 
     agent = tmp_path / "pair_agent.py"
     agent.write_text(
-        "import json, os\n"
+        "import json, os, shutil\n"
+        "ap = os.environ.get('AGENT_ALIGNED_MD_PATH') or ''\n"
+        "if ap:\n"
+        "    shutil.copyfile(os.environ['AGENT_MD_PATH'], ap)\n"
         "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as f1:\n"
         f"    json.dump({json.dumps(ambiguous_ledger, ensure_ascii=False)}, f1, ensure_ascii=False)\n",
         encoding="utf-8",
@@ -395,10 +413,10 @@ def test_skill_confirm_one_to_many_restore_reports_ambiguous(monkeypatch, tmp_pa
 
     svc = _service(tmp_path)
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 fake")
+    _write_real_pdf(src)
     task = svc.create_task_nowait(str(src), "卷.pdf")
     done = svc.confirm_nowait(task.task_id, [])
-    assert done.state == TaskState.COMPLETED
+    assert done.state == TaskState.COMPLETED, done.message
 
     from app.services.restore_entry import restore_file_record
 

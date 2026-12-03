@@ -171,6 +171,45 @@ def _extract_and_write(src: Path, base: str, run_dir: Path, content: bytes) -> d
     }
 
 
+def render_page_images(src: Path, run_dir: Path, dpi: int = 150) -> dict:
+    """源卷逐页渲染 page_images/pNNN.png（Issue#401 原件对齐输入，VLM 逐页看图用）。
+
+    * PDF：逐页渲染；**源卷缺失或任一页渲染失败 → ParseError 显式失败**
+      （Issue#401 设计 D6：禁静默回落纯 OCR 流）。
+    * 非 PDF（doc/docx 等，fitz 不适用）：返回 ``{"rendered": False, "reason":
+      "non_pdf"}``——调用方必须把降级**显式落事件**（禁静默），账本官按纯 OCR 口径
+      跑（格式支持是 #196 既有契约，不因原件对齐倒退）。
+    """
+    import fitz  # 延迟导入：非渲染路径不背 PyMuPDF 依赖
+
+    src = Path(src)
+    if src.suffix.lower() != ".pdf":
+        return {"rendered": False, "reason": "non_pdf", "page_images": []}
+    if not src.is_file():
+        raise ParseError(f"[fail-closed] 源卷缺失，无法渲染页图（原件对齐输入）：{src}")
+    out_dir = Path(run_dir) / "page_images"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ParseError(f"[fail-closed] 页图目录不可建：{exc!r}") from exc
+    try:
+        doc = fitz.open(src)
+    except Exception as exc:
+        raise ParseError(f"[fail-closed] 源卷打不开（渲染页图失败）：{exc!r}") from exc
+    names: list[str] = []
+    try:
+        for i, page in enumerate(doc, start=1):
+            out = out_dir / f"p{i:03d}.png"
+            try:
+                page.get_pixmap(dpi=dpi).save(str(out))
+            except Exception as exc:
+                raise ParseError(f"[fail-closed] 第 {i} 页渲染页图失败：{exc!r}") from exc
+            names.append(str(out))
+    finally:
+        doc.close()
+    return {"rendered": True, "reason": None, "page_images": names}
+
+
 def _run_http(src: Path, base: str, run_dir: Path, timeout: float, poll_interval: float,
               client, sleep, on_task_id=None) -> dict:
     """提交 → 轮询 → 取件 → 落盘（client 由调用方注入，便于测试且不打真网络）。"""

@@ -28,9 +28,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 四段式过程模型（§6.1）：解析 / 判读 / 自检 / 出产物。
+# 五段式过程模型（含 page_render）（§6.1）：解析 / 判读 / 自检 / 出产物。
 # 不是五步等分——五步时长语义不同（判读分钟级、改文秒级）。
-STAGES: tuple[str, ...] = ("parse", "ledger", "apply", "package")
+STAGES: tuple[str, ...] = ("parse", "page_render", "ledger", "apply", "package")
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,9 @@ EVENT_SCHEMAS: dict[str, EventSchema] = {
     "stage_started": EventSchema(required=("stage",), optional=("pages", "round")),
     "stage_done": EventSchema(
         required=("stage",),
-        optional=("pages", "entries", "replacements", "suspects", "round", "ms"),
+        # code（Issue#401）：降级披露面（如 PAGE_RENDER_SKIPPED_NON_PDF）——读侧白名单
+        # 不收就会被静默剥掉，恰好违反 D6 禁静默；向后兼容（旧事件无 code）。
+        optional=("pages", "entries", "replacements", "suspects", "round", "ms", "code"),
     ),
     "stage_failed": EventSchema(
         required=("stage", "code"), optional=("pages", "round", "ms"),

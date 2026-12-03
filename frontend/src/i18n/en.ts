@@ -3114,6 +3114,7 @@ Object.assign(enOverrides, {
   'jobDetail.runTimeline.empty': 'No process events yet',
   'jobDetail.runTimeline.dropped': '{n} abnormal records were blocked at read time (hidden)',
   'jobDetail.runTimeline.stage.parse': 'Parse',
+  'jobDetail.runTimeline.stage.page_render': 'Page render',
   'jobDetail.runTimeline.stage.ledger': 'Ledger review',
   'jobDetail.runTimeline.stage.apply': 'Self-check',
   'jobDetail.runTimeline.stage.package': 'Outputs',

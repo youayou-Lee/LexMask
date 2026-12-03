@@ -179,6 +179,21 @@ def _ratio_changed(orig: str, red: str) -> float:
     return round(1.0 - sm.ratio(), 4)
 
 
+def _split_product_pages(text: str) -> dict[int, str] | None:
+    """产物 md 按页标记切分 → {页号: 该页产物文本}；无页标记返回 None（降级）。"""
+    import re
+
+    marks = list(re.finditer(r"<!--\s*page (\d+) of \d+\s*-->", text))
+    if not marks:
+        return None
+    pages: dict[int, str] = {}
+    for i, m in enumerate(marks):
+        pno = int(m.group(1))
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        pages[pno] = text[m.end():end].strip()
+    return pages
+
+
 def build_review_pack(pdf_path: Path, run_dir: Path, dpi: int = 110) -> dict:
     """库化入口：md 三件套 + 原卷 → 逐页复核包，返回 ``meta.json`` 的内容 dict。
 
@@ -223,6 +238,9 @@ def build_review_pack(pdf_path: Path, run_dir: Path, dpi: int = 110) -> dict:
         if loaded:
             page_texts, kind = loaded
 
+    redacted_full = redacted_md.read_text(encoding="utf-8")
+    product_pages = _split_product_pages(redacted_full)
+
     doc = fitz.open(pdf_path)
     meta_pages: list[dict] = []
     for pno in range(1, doc.page_count + 1):
@@ -230,6 +248,12 @@ def build_review_pack(pdf_path: Path, run_dir: Path, dpi: int = 110) -> dict:
         pdir.mkdir(exist_ok=True)
         pix = doc[pno - 1].get_pixmap(dpi=dpi)
         pix.save(pdir / "raw.png")
+        # Issue#401 原件锚：raw.png（原件页图）× product_page.txt（产物该页文本）并列，
+        # 复核判官/用户逐页对照（「原件有而产物无」的人工判读素材）
+        if product_pages is not None:
+            (pdir / "product_page.txt").write_text(
+                product_pages.get(pno, ""), encoding="utf-8"
+            )
         if page_texts:
             orig_text = "\n".join(page_texts.get(pno, []))
             red_text, _ = apply_replacements(orig_text, ledger["entries"])
@@ -245,6 +269,15 @@ def build_review_pack(pdf_path: Path, run_dir: Path, dpi: int = 110) -> dict:
         else:
             meta_pages.append({"page": pno, "changed_ratio": None, "ledger_entries": []})
     doc.close()
+
+    # Issue#401「原件有而产物无」页级机器判据：原件页有实质文本而产物页为空/缺失。
+    # （块级/图内内容的判读属 AI 判官与人工复核——机读面给页清单，披露走理由枚举。）
+    missing_pages: list[int] = []
+    if page_texts and product_pages is not None:
+        missing_pages = sorted(
+            p for p, blocks in page_texts.items()
+            if any(b.strip() for b in blocks) and not product_pages.get(p, "").strip()
+        )
 
     if page_texts:
         (review_dir / "原文-blocktext.md").write_text(
@@ -275,6 +308,12 @@ def build_review_pack(pdf_path: Path, run_dir: Path, dpi: int = 110) -> dict:
         "middle_json_kind": kind,
         "page_text_available": bool(page_texts),
         "ledger_entries": len(ledger["entries"]),
+        # Issue#401 验收锚：主判据=原件 vs 产物（raw.png × product_page.txt 逐页对照）；
+        # OCR 前后对照（original.txt × redacted.txt）保留为第二判据。
+        "source_anchor": "original",
+        "product_page_source": "aligned" if stem != "原文" else "ocr",
+        "product_page_available": product_pages is not None,
+        "missing_pages": missing_pages,
         "apply_report": apply_report,
         "degraded": not bool(page_texts),
         "degrade_note": (

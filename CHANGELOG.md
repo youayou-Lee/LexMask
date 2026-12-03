@@ -1,8 +1,13 @@
 # CHANGELOG
 
+## 2026-12-03（Issue#401）
+
+- **feat：供料线「原件对齐」升级——VLM 逐页对齐原件 + 图块 describe 文字说明 + 验收锚换原件（#401，撤销 #360「MinerU 边界」裁定）**——① **原件对齐双输入**：解析后源卷逐页渲染 `page_images/pNNN.png`（`parse.render_page_images`，150dpi；**D6 fail-closed**：源卷缺失/单页渲染失败=显式失败 `PAGE_RENDER_FAILED` 禁静默回落纯 OCR；非 PDF=显式降级事件 `PAGE_RENDER_SKIPPED_NON_PDF`，格式契约 #196 不倒退）；账本官任务书升级：逐页「页图+OCR」双输入产出**结构对齐底稿 `原文-aligned.md`**（页眉/印章/签名分块拆出不再糊进正文、内容以页图为真值、图块占位符原样保留）+ **对齐守恒闸**（页标记序列与原文不一致 → `ALIGNED_PAGES_MISMATCH` 显式失败）。② **图块 describe 条目**：`ALLOWED_ACTIONS` 增 `describe`（quote=图块占位符整行、replacement=内容文字说明，非等长）；**D3 fail-closed**：说明文本含任何账本原文 → 替换值撞引文拒绝；**图块覆盖闸（spec≥2.2 版本门槛，历史账本零回归）**：每个图块占位符必须恰有 describe 条目，漏一个整卷失败；产物零死链占位符（原位文字说明替代，用户裁定产物不带图片文件）。③ **验收锚换原件**：复核包新增 `source_anchor="original"` + 逐页 `product_page.txt`（原件页图×产物分页并列）+ **「原件有而产物无」页级机器判据 `missing_pages`**；OCR 前后对照保留为第二判据。④ 映射表 v2/还原全兼容（describe 走 #402 provenance span，还原说明→占位符逐字节可逆）；事件 schema `stage_done` 增可选 `code`（降级披露面，读侧白名单不收即静默违 D6）；run_summary 记 `page_images`/`aligned` 元数据。测试：新增 `test_issue401_source_grounding.py` 14 例（渲染 fail-closed/非 PDF 降级/describe 正反例/覆盖闸 2.2 版本门槛/守恒闸/全链含对齐底稿+describe 还原闭环/复核包锚/env 注入）；存量 skill 线集成测试夹具假 PDF 换 fitz 真迷你 PDF（渲染闸需要）；全量 **3891 passed / 0 failed**（净 +16）。部署项（验收窗口执行，不随本 PR 代码）：产线 MinerU 档位切 standard 并 compose 固化（防 compose up 回 flash 旧坑，D4）。
+
 ## 2026-12-03（Issue#406）
 
 - **fix：存量测试夹具 PII 清理——真实机构名换合成等价物（#406，#405 门⑥例行核查顺带发现）**——preview 存量两文件（#308/#332 时代夹具）含真实案卷真实机构名（全称×2/简称×2，违反铁律 1）：`test_hybrid_ner_confidence_none.py` + `test_issue308_box_quality_pass.py` 的真实机构名全部替换为合成等价物（同形态地区+字号+行业+组织结构，NER/框质量判据零依赖具体字面），两文件 55 例绿、机构名零残值、全量零回归；**同卷其他真实值（查控编号/车牌/案号族/法院简称/金额）由门⑥补评审发现，跟进 PR 同批清理**。
+
 
 ## 2026-12-03（Issue#402）
 

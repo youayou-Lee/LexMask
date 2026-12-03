@@ -17,6 +17,22 @@
   config:
     provider: deepseek-official
     model: deepseek-v4.1-flash
+
+# Issue#401（2026-12-03）：声明 deepseek-v4.1-flash 的视觉输入能力——llm-deepseek
+# 连接的模型 catalog 覆盖：不声明则不在 catalog（默认纯文本）→ 页图 image content
+# 被拒（UNSUPPORTED_CONTENT），账本官「疑值必看图/图块必看图」全部失效。
+# inputModalities: ["text","image"] 与官方 DEFAULT_MODELS 的 deepseek-flash 条目同口径。
+- id: llm-deepseek
+  config:
+    maxTokens: 65536
+    models:
+      - id: deepseek-v4.1-flash
+        name: DeepSeek-V4.1-Flash
+        contextWindow: 1000000
+        maxTokens: 65536
+        inputModalities: ["text", "image"]
+        systemPromptUpdate: "in-history"
+        toolUpdate: "addition-only"
 - id: llm-deepseek
   config:
     maxTokens: 65536

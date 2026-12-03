@@ -36,7 +36,11 @@ import sys
 from pathlib import Path
 
 LEDGER_VERSION = "1.0"
-ALLOWED_ACTIONS = ("mask", "pseudonym", "keep")
+ALLOWED_ACTIONS = ("mask", "pseudonym", "describe", "keep")
+# 参与替换/校验/一致性/provenance 的动作面（Issue#401：describe=图块文字说明条目）
+LIVE_ACTIONS = ("mask", "pseudonym", "describe")
+# 图块占位符形态（describe 条目的 quote 必须是它——产物 md 原位文字说明）
+IMAGE_PLACEHOLDER_RE = re.compile(r"^!\[[^\]]*\]\((?:doc:|images/|data:)[^)]*\)$")
 # 《脱敏规范》类型表（与规范「类型条文」一一对应；兜底 [类型N] 单独校验）
 SPEC_TYPES = {
     "身份证", "银行卡", "账号", "人名", "机构", "案号", "统一社会信用代码",
@@ -131,6 +135,12 @@ def _entry_errors(entries: list[dict]) -> list[str]:
             continue
         if rep == quote:
             errors.append(f"{eid or tag}: replacement 等于原文（等于没改）")
+        if action == "describe":
+            if not (isinstance(quote, str) and IMAGE_PLACEHOLDER_RE.fullmatch(quote)):
+                errors.append(
+                    f"{eid or tag}: describe 条目的 quote 必须是图块占位符形态"
+                    "（![](doc:…/images:/data:…) 原样整行）——正文脱敏请用 mask/pseudonym"
+                )
         if action == "mask":
             if quote and rep and len(rep) != len(quote):
                 errors.append(
@@ -146,13 +156,13 @@ def _consistency_errors(entries: list[dict]) -> tuple[list[str], list[str]]:
     """跨条目一致性：引文重叠 / 同引文不同值 / 替换值撞引文 / pseudonym 风格警告。"""
     errors: list[str] = []
     warnings: list[str] = []
-    live = [e for e in entries if isinstance(e, dict) and e.get("action") in ("mask", "pseudonym")]
+    live = [e for e in entries if isinstance(e, dict) and e.get("action") in LIVE_ACTIONS]
     quotes: dict[str, dict] = {}
     for e in live:
         q = e.get("quote")
         if not isinstance(q, str) or not q:
             continue
-        key = {"mask": (e["action"], e.get("replacement")), "pseudonym": (e["action"], e.get("replacement"))}[e["action"]]
+        key = (e["action"], e.get("replacement"))
         prev = quotes.get(q)
         if prev is None:
             quotes[q] = e
@@ -221,8 +231,31 @@ def validate_ledger(data: dict, md_text: str | None = None) -> tuple[list[str], 
         cons_errors, warnings = _consistency_errors(entries)
         errors.extend(cons_errors)
     if md_text is not None and not errors:
+        # Issue#401 图块覆盖闸（spec>=2.2 起生效）：md 里每条图块占位符整行都必须
+        # 被某个 describe 条目逐字引用——图块必看图、必有原位文字说明（AC1 承重判据）。
+        # spec<2.2 的历史账本不追溯（改判重跑零回归）。
+        try:
+            _spec_ver = float(str(data.get("spec_version") or "0"))
+        except ValueError:
+            _spec_ver = 0.0
+        if _spec_ver >= 2.2:
+            covered = {
+                str(e.get("quote") or "").strip() for e in entries
+                if isinstance(e, dict) and e.get("action") == "describe"
+            }
+            seen_lines: set[str] = set()
+            for line in md_text.splitlines():
+                line = line.strip()
+                if line in seen_lines or not IMAGE_PLACEHOLDER_RE.fullmatch(line):
+                    continue
+                seen_lines.add(line)
+                if line not in covered:
+                    errors.append(
+                        f"图块占位符未被账本覆盖（缺 describe 条目）：{line[:60]!r}…——"
+                        "图块必看图（Issue#401），原位写内容说明；确属范围外的在 note 说明并另行处理"
+                    )
         for e in entries:
-            if not isinstance(e, dict) or e.get("action") not in ("mask", "pseudonym"):
+            if not isinstance(e, dict) or e.get("action") not in LIVE_ACTIONS:
                 continue
             q = e.get("quote")
             if not isinstance(q, str) or not q:
@@ -245,7 +278,7 @@ def apply_replacements(text: str, entries: list[dict]) -> tuple[str, list[dict]]
     最长引文先替换（校验已排除互为子串的引文，顺序无歧义）。
     """
     live = sorted(
-        (e for e in entries if isinstance(e, dict) and e.get("action") in ("mask", "pseudonym")),
+        (e for e in entries if isinstance(e, dict) and e.get("action") in LIVE_ACTIONS),
         key=lambda e: len(e.get("quote") or ""),
         reverse=True,
     )
@@ -270,7 +303,7 @@ def apply_replacements(text: str, entries: list[dict]) -> tuple[str, list[dict]]
 def _live_sorted(entries: list[dict]) -> list[dict]:
     """与 apply_replacements 同一过滤与排序（最长引文优先）。"""
     return sorted(
-        (e for e in entries if isinstance(e, dict) and e.get("action") in ("mask", "pseudonym")),
+        (e for e in entries if isinstance(e, dict) and e.get("action") in LIVE_ACTIONS),
         key=lambda e: len(e.get("quote") or ""),
         reverse=True,
     )

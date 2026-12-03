@@ -45,7 +45,24 @@ from app.services.redact_skill.parse import ParseError
 # 夹具
 # ---------------------------------------------------------------------------
 
+
+
+def _write_real_pdf(path):
+    """fitz 生成单页迷你 PDF（#401 页图渲染 fail-closed 需要真实可解析源卷）。"""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "hello")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
 @pytest.fixture(autouse=True)
+
+
+
 def _event_stats_isolation():
     _reset_event_stats()
     yield
@@ -263,7 +280,7 @@ def test_run_events_read_api_engine_from_skill_draft(api_env):
     fs = fms.FileStoreDB(str(api_env["tmp"] / "file_store.sqlite3"))
     api_env["monkeypatch"].setattr(fms, "file_store", fs)
     src = api_env["tmp"] / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 synthetic")
+    _write_real_pdf(src)
     fs.set("file-0", {
         "file_id": "file-0", "file_path": str(src), "file_type": "pdf",
         "owner_id": username, "original_filename": src.name,
@@ -306,13 +323,18 @@ class _FakeRuntime:
         if self._ledger is not None:
             Path(spec["ledger_path"]).write_text(
                 json.dumps(self._ledger, ensure_ascii=False), encoding="utf-8")
+            # Issue#401 I3：PDF 卷 agent 必须落对齐底稿（否则引擎 ALIGNED_MISSING 显式失败）
+            md_src = Path(spec.get("md_path") or "")
+            aligned = Path(spec.get("aligned_md_path") or "")
+            if aligned and md_src.is_file():
+                aligned.write_text(md_src.read_text(encoding="utf-8"), encoding="utf-8")
         return "task-xyz"
 
     def wait(self, task_id, timeout=None):
         return self._result
 
 
-_LEDGER = {"ledger_version": "1.0", "spec_version": "1.0", "source_file": "卷.pdf",
+_LEDGER = {"ledger_version": "1.0", "spec_version": "2.2", "source_file": "卷.pdf",
            "entries": [{"id": "E001", "quote": "正文一段", "page": 1, "location": "正文",
                         "type": "人名", "action": "keep", "replacement": None,
                         "note": "合成保留条目"}]}
@@ -330,7 +352,7 @@ def _run_engine(tmp_path: Path, monkeypatch, *, parse_fn, runtime, apply_ok=True
     monkeypatch.setattr(settings, "AGENT_MD_RUN_DIR", "", raising=False)
     events = RunEventStore(root=str(tmp_path / "agent_runs"))
     src = tmp_path / "卷.pdf"
-    src.write_bytes(b"%PDF-1.4 synthetic")
+    _write_real_pdf(src)
     file_info = {"file_id": "f", "file_path": str(src), "file_type": "pdf"}
 
     if not apply_ok:
@@ -383,7 +405,7 @@ def test_skill_engine_parse_generic_exception_maps_to_parse_failed(tmp_path, mon
 def test_skill_engine_apply_failure_emits_stage_failed_and_run_failed(tmp_path, monkeypatch):
     events, coro = _run_engine(
         tmp_path, monkeypatch, parse_fn=_fake_parse_ok(tmp_path),
-        runtime=_FakeRuntime(_ok_result()), apply_ok=False,
+        runtime=_FakeRuntime(_ok_result(), ledger=_LEDGER), apply_ok=False,
     )
     with pytest.raises(LedgerError):
         asyncio.run(coro)
