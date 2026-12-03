@@ -29,7 +29,8 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const pollingRef = useRef(false);
+  const pollingRef = useRef<string | null>(null);  // 正在轮询的 jobId（代际隔离）
+  const jobIdRef = useRef<string | null>(jobId);
 
   const load = useCallback(async (opts?: { keepNonEmptySuggestions?: boolean }) => {
     if (!jobId) {
@@ -59,35 +60,46 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     }
   }, [jobId]);
 
-  const pollUntilDone = useCallback(async () => {
-    // 单例：重复点击/重挂载不叠加并发轮询；卸载即停；上限 1800s（覆盖 180+60n 服务端超时）
-    if (pollingRef.current) return;
-    pollingRef.current = true;
+  const pollUntilDone = useCallback(async (targetJobId: string) => {
+    // 单例（按 jobId 代际隔离：切 job 后旧轮询自弃、新 job 不被旧 ref 挡住）；
+    // 卸载即停；上限 1800s（覆盖 180+60n 服务端超时）
+    if (pollingRef.current === targetJobId) return;
+    pollingRef.current = targetJobId;
     try {
       for (let i = 0; i < 1800; i += 1) {
         const mapping = await load({ keepNonEmptySuggestions: true });
-        if (!mountedRef.current || !mapping || mapping.suggestions_status !== 'running') return;
+        if (
+          !mountedRef.current
+          || jobIdRef.current !== targetJobId
+          || !mapping
+          || mapping.suggestions_status !== 'running'
+        ) {
+          return;
+        }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } finally {
-      pollingRef.current = false;
+      if (pollingRef.current === targetJobId) {
+        pollingRef.current = null;
+      }
     }
   }, [load]);
 
   useEffect(() => {
     mountedRef.current = true;
+    jobIdRef.current = jobId;
     setSuggestions([]);
     setData(null);
     void load().then((mapping) => {
       // Minor-5：重挂载时服务端仍在 running → 自动恢复轮询（否则按钮被禁用只能刷新整页）
-      if (mapping?.suggestions_status === 'running') {
-        void pollUntilDone();
+      if (mapping?.suggestions_status === 'running' && jobId) {
+        void pollUntilDone(jobId);
       }
     });
     return () => {
       mountedRef.current = false;
     };
-  }, [load, pollUntilDone]);
+  }, [jobId, load, pollUntilDone]);
 
 
   const onGenerate = useCallback(async () => {
@@ -96,7 +108,7 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     setError(null);
     try {
       await generateCaseSuggestions(jobId);
-      await pollUntilDone();
+      await pollUntilDone(jobId);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {

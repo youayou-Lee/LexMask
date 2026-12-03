@@ -133,4 +133,18 @@ describe('CaseMappingPanel', () => {
     fireEvent.click(await screen.findByTestId('case-mapping-toggle'));
     await waitFor(() => expect(screen.getByTestId('case-mapping-failed-items')).toBeTruthy());
   });
+
+  it('挂载时服务端 running → 自动恢复轮询（Minor-5）', async () => {
+    let calls = 0;
+    getCaseMapping.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ...MAPPING, suggestions_status: 'running' };
+      }
+      return { ...MAPPING, suggestions_status: 'done' };
+    });
+    render(<CaseMappingPanel jobId="j1" />);
+    // 首轮 load=running → 挂载自动启动轮询 → 第二轮 done 停止
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2), { timeout: 4000 });
+  });
 });

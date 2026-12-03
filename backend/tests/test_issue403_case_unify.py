@@ -774,3 +774,132 @@ def test_gate_ensure_stage_error_409(api_env, monkeypatch):
         _assert_case_unify_ready(store, store.get_job(job_id))
     assert exc.value.error_code == "CASE_UNIFY_FAILED"
 
+def test_accept_endpoint_failure_keeps_pending_and_retry_succeeds(api_env, monkeypatch):
+    """四审 C1 判据：写修订失败 → 500、建议仍 pending（无半状态）；恢复后重试 200。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司全称", "某甲1")],
+              order=0, filename="A卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    _add_item(store, fs, job_id, "f-b", [
+        _entry("E001", "甲公司全称", "某甲1"),
+        _entry("E002", "甲公司", "某甲2"),
+    ], order=1, filename="B卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    job = store.get_job(job_id)
+    state = {"suggestions": [{"id": "s1", "canonical_quote": "甲公司全称",
+                              "aliases": ["甲公司"], "evidence": "简称", "confidence": "high",
+                              "status": "pending"}], "suggestions_status": "done"}
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+
+    # 第一次：写修订抛错 → 500，状态仍 pending
+    def _boom(*args, **kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr("app.services.case_unify_orchestrator._write_item_revisions", _boom)
+    # TestClient 默认 raise 未处理异常（500 无 AppError handler 路径）
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/v1/jobs/{job_id}/case-suggestions/s1/decide",
+                    json={"decide": "accept"})
+    st = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert st["suggestions"][0]["status"] == "pending", "失败后落了半状态（应仍 pending）"
+
+    # 恢复后重试 → 200 accepted（undo 会撤掉 api_env 的 AUTH_ENABLED patch → 重设）
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    resp2 = client.post(f"/api/v1/jobs/{job_id}/case-suggestions/s1/decide",
+                        json={"decide": "accept"})
+    assert resp2.status_code == 200, resp2.text
+    st2 = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert st2["suggestions"][0]["status"] == "accepted"
+
+
+def test_case_mapping_suggestion_channel_on_completed(api_env):
+    """四审 I-2 判据：完成态（清草稿）案级表对 suggestion 通道显示确认值（含 history 形态）。"""
+    store, fs = api_env
+    job_id, _ia, ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")],
+        [_entry("E001", "甲公司全称", "某甲1"), _entry("E002", "甲公司", "某甲2")])
+    cu.run_rule_stage(store, job_id)
+    job = store.get_job(job_id)
+    state = load_case_state(cu._job_config(job))
+    # accepted 在 history（重生成后的形态）
+    state["suggestions"] = []
+    state["suggestions_history"] = [{
+        "id": "h1", "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
+        "evidence": "简称", "confidence": "high", "status": "accepted"}]
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    # 模拟完成态清草稿
+    store.clear_item_review_draft(ib)
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    rows = [r for r in resp.json()["rows"] if r["original_text"] == "甲公司"]
+    assert rows and rows[0]["replacement"] == "某甲1", "suggestion 通道完成态未投影（四审 I-2）"
+
+
+def test_suggest_cmd_double_quoted_quote_balance(monkeypatch, tmp_path):
+    r"""四审-3：双引号形状替换后引号配平（旧 \S* 正则残引号必红）。"""
+    import shlex
+
+    from app.services.case_unify_orchestrator import _resolve_suggest_cmd
+
+    monkeypatch.setattr(
+        settings, "AGENT_MD_AGENT_CMD",
+        json.dumps(["bash", "-c", 'dsh --json "$(cat \"/app/x/账本官任务书.md\")"', "_"]),
+        raising=False,
+    )
+    task = tmp_path / "t.md"
+    cmd = _resolve_suggest_cmd(task)
+    flat = " ".join(cmd)
+    # 精确形态：$(cat '<path>') —— 操作数后必须紧跟右括号（残引号则失败）
+    assert f"$(cat {shlex.quote(str(task))})" in flat, flat
+
+
+def test_suggest_cmd_residual_token_guard(monkeypatch, tmp_path):
+    """四审-3b：残留校验分支——形状不可识别时显式失败。"""
+    from app.services.case_unify_orchestrator import _resolve_suggest_cmd
+
+    monkeypatch.setattr(
+        settings, "AGENT_MD_AGENT_CMD",
+        json.dumps(["bash", "-c", "echo 账本官任务书", "_"]), raising=False,
+    )
+    with pytest.raises(cu.CaseUnifyError):
+        _resolve_suggest_cmd(tmp_path / "t.md")
+
+
+def test_failed_items_filename_from_file_store(api_env):
+    """四审-4a（Minor-1）：失败项文件名取 file_store.original_filename（非 UUID）。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    item_id = _add_item(store, fs, job_id, "f-c", [_entry("E001", "甲", "某甲1")],
+                        filename="C卷.pdf")
+    store.update_item_status(item_id, JobItemStatus.PROCESSING)
+    store.update_item_status(item_id, JobItemStatus.FAILED)
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    failed = resp.json()["failed_items"]
+    assert failed and failed[0]["filename"] == "C卷.pdf"
+
+
+def test_collision_conflict_has_item_id(case_env):
+    """四审-4b（Minor-2）：collision_split 冲突带 item_id。"""
+    a = _case("item-a", 0, [_entry("E001", "张三", "张某1", etype="人名")], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "李四", "张某1", etype="人名")], filename="B.pdf")
+    result = rule_unify([a, b])
+    collision = next(c for c in result.conflicts if c.get("reason") == "collision_split")
+    assert collision.get("item_id") == "item-b"
+
+
+def test_legacy_note_channel_split(case_env):
+    """四审-4c（Minor-7）：无 source 历史条目按 note 细分通道（建议不被 rule prune 清掉）。"""
+    from app.services.case_unify_orchestrator import merge_revisions
+
+    existing = [
+        {"id": "E001", "action": "pseudonym", "replacement": "某甲1",
+         "note": "案级归一：同实体化名统一/编号重排"},                       # rule
+        {"id": "E002", "action": "pseudonym", "replacement": "某甲1",
+         "note": "案级归一建议（已确认）：某甲1"},                            # suggestion
+    ]
+    # rule 通道重建：规则条目被替换，建议条目保留
+    out = merge_revisions(existing, [{"id": "E009", "action": "pseudonym",
+                                      "replacement": "某丁1"}], source="rule")
+    ids = {str(r.get("id")) for r in out}
+    assert "E002" in ids, "建议通道条目被 rule prune 清掉（Minor-7）"
+    assert "E009" in ids
+
