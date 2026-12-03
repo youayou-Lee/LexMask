@@ -310,7 +310,7 @@ def test_skill_confirm_writes_v2_artifacts_and_roundtrips(monkeypatch, tmp_path,
     task = skill_service.create_task_nowait(str(src), "卷.pdf")
 
     done = skill_service.confirm_nowait(task.task_id, [{"id": "E001", "action": "exclude"}])
-    assert done.state == TaskState.COMPLETED, done.message and done.output_file_id
+    assert done.state == TaskState.COMPLETED, f"{done.message} | {done.output_file_id}"
 
     record = fs[done.output_file_id]
     assert record["upload_source"] == "agent_md"

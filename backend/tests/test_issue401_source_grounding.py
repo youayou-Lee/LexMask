@@ -371,3 +371,116 @@ def test_agent_env_injects_alignment_paths():
     })
     assert env["AGENT_PAGE_IMAGES_DIR"] == "run/page_images"
     assert env["AGENT_ALIGNED_MD_PATH"] == "run/原文-aligned.md"
+
+
+# ---------------------------------------------------------------------------
+# 8) 门⑥增量 I-A：新增 fail-closed 闸负例（删闸必红）+ page_render 事件接线钉
+# ---------------------------------------------------------------------------
+
+def test_validate_event_accepts_page_render_stage_with_code():
+    """C1 接线钉：stage 白名单收 page_render、stage_done 收 code——缺一即零红回退。"""
+    from app.services.agent_runtime.events import validate_event
+
+    assert validate_event("stage_done", {"stage": "page_render", "ms": 5}) is None
+    assert validate_event("stage_done", {"stage": "page_render", "ms": 0,
+                                         "code": "PAGE_RENDER_SKIPPED_NON_PDF"}) is None
+
+
+
+
+def _run_failed_code(task):
+    """失败任务 → run_failed 机读码（confirm 拒绝会覆盖 task.message，事件流才是权威源）。"""
+    from app.services.agent_runtime.events import RunEventStore
+    from app.services.agent_runtime.skill_engine import event_task_id
+
+    rows = RunEventStore(root=Path(str(settings.DATA_DIR)) / "agent_runs").read(
+        event_task_id(task.task_id, task.task_id))
+    for e in reversed(rows):
+        if e.get("event") == "run_failed":
+            return e.get("code")
+    return None
+
+
+def test_aligned_missing_fails_closed(monkeypatch, tmp_path):
+    """I3 闸负例：PDF 卷假 agent 不写对齐底稿 → ALIGNED_MISSING 显式失败。"""
+    _skill_env(monkeypatch, tmp_path)
+    from app.services import file_management_service as fms
+    from app.services.redact_skill import parse as parse_mod
+
+    monkeypatch.setattr(parse_mod, "parse_file", _fake_parse_with(OCR_MD))
+    # 假 agent 只写账本（spec 2.2），不写 aligned
+    ledger_only = tmp_path / "ledger_only_agent.py"
+    ledger_only.write_text(
+        "import json, os\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        f"    json.dump({json.dumps(_ledger(), ensure_ascii=False)}, fh, ensure_ascii=False)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps([sys.executable, str(ledger_only)]), raising=False)
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path / "out"))
+    fs = _FakeFileStore()
+    monkeypatch.setattr(fms, "file_store", fs)
+    svc = _service(tmp_path)
+    src = _write_real_pdf(tmp_path / "卷.pdf")
+    task = svc.create_task_nowait(str(src), "卷.pdf")
+    done = svc.confirm_nowait(task.task_id, [])
+    assert done.state == TaskState.FAILED
+    assert _run_failed_code(task) == "ALIGNED_MISSING"
+
+
+def test_aligned_requires_spec_2_2_fails_closed(monkeypatch, tmp_path):
+    """I1 闸负例：aligned 在位而账本 spec<2.2 → ALIGNED_REQUIRES_SPEC_2_2（逃闸封死）。"""
+    _skill_env(monkeypatch, tmp_path)
+    from app.services import file_management_service as fms
+    from app.services.redact_skill import parse as parse_mod
+
+    old_ledger = _ledger(spec="2.1")
+    agent = tmp_path / "old_spec_agent.py"
+    agent.write_text(
+        "import json, os, shutil\n"
+        "shutil.copyfile(os.environ['AGENT_MD_PATH'], os.environ['AGENT_ALIGNED_MD_PATH'])\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        f"    json.dump({json.dumps(old_ledger, ensure_ascii=False)}, fh, ensure_ascii=False)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(parse_mod, "parse_file", _fake_parse_with(OCR_MD))
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps([sys.executable, str(agent)]), raising=False)
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path / "out"))
+    fs = _FakeFileStore()
+    monkeypatch.setattr(fms, "file_store", fs)
+    svc = _service(tmp_path)
+    src = _write_real_pdf(tmp_path / "卷.pdf")
+    task = svc.create_task_nowait(str(src), "卷.pdf")
+    done = svc.confirm_nowait(task.task_id, [])
+    assert done.state == TaskState.FAILED
+    assert _run_failed_code(task) == "ALIGNED_REQUIRES_SPEC_2_2"
+
+
+def test_aligned_empty_fails_closed(monkeypatch, tmp_path):
+    """I4 负例：aligned 空文件 → ALIGNED_EMPTY 显式失败。"""
+    _skill_env(monkeypatch, tmp_path)
+    from app.services import file_management_service as fms
+    from app.services.redact_skill import parse as parse_mod
+
+    empty_agent = tmp_path / "empty_aligned_agent.py"
+    empty_agent.write_text(
+        "import json, os\n"
+        "open(os.environ['AGENT_ALIGNED_MD_PATH'], 'w').close()\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        f"    json.dump({json.dumps(_ledger(), ensure_ascii=False)}, fh, ensure_ascii=False)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(parse_mod, "parse_file", _fake_parse_with(OCR_MD))
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps([sys.executable, str(empty_agent)]), raising=False)
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path / "out"))
+    fs = _FakeFileStore()
+    monkeypatch.setattr(fms, "file_store", fs)
+    svc = _service(tmp_path)
+    src = _write_real_pdf(tmp_path / "卷.pdf")
+    task = svc.create_task_nowait(str(src), "卷.pdf")
+    done = svc.confirm_nowait(task.task_id, [])
+    assert done.state == TaskState.FAILED
+    assert _run_failed_code(task) == "ALIGNED_EMPTY"

@@ -3042,6 +3042,7 @@ Object.assign(zhOverrides, {
   'jobDetail.runTimeline.dropped': '{n} 条异常记录被读侧拦截（未展示）',
   'jobDetail.runTimeline.stage.parse': '解析',
   'jobDetail.runTimeline.stage.ledger': '判读',
+  'jobDetail.runTimeline.stage.page_render': '页图渲染',
   'jobDetail.runTimeline.stage.apply': '自检',
   'jobDetail.runTimeline.stage.package': '出产物',
   'jobDetail.runTimeline.pages': '{n} 页',

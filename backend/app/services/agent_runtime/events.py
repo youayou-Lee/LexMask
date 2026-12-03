@@ -28,7 +28,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 四段式过程模型（§6.1）：解析 / 判读 / 自检 / 出产物。
+# 五段式过程模型（含 page_render）（§6.1）：解析 / 判读 / 自检 / 出产物。
 # 不是五步等分——五步时长语义不同（判读分钟级、改文秒级）。
 STAGES: tuple[str, ...] = ("parse", "page_render", "ledger", "apply", "package")
 

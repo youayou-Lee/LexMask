@@ -293,7 +293,7 @@ def test_probe_hits_covers_id_mobile_long_digits():
     assert probe_hits("LEDGER_INVALID") == []
 
 
-def test_event_schema_declares_four_stages_and_whitelisted_fields():
+def test_event_schema_declares_five_stages_and_whitelisted_fields():
     assert STAGES == ("parse", "page_render", "ledger", "apply", "package")
     allowed = set()
     for schema in EVENT_SCHEMAS.values():
@@ -470,7 +470,7 @@ def test_run_agent_md_skill_branch_full_chain(monkeypatch, tmp_path: Path):
     events = RunEventStore(root=tmp_path / "agent_runs").read(summary["event_key"])
     stages = [e["stage"] for e in events]
     assert stages[0] == "parse"
-    assert {"parse", "ledger", "apply"} <= set(stages)
+    assert {"parse", "page_render", "ledger", "apply"} <= set(stages)
     assert [e["event"] for e in events][0] == "run_started"
     assert events[-1]["event"] == "stage_done"
     for e in events:
