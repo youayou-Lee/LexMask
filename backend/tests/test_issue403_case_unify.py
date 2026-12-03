@@ -570,7 +570,7 @@ def test_single_commit_path_gate_wired(case_env):
 # 8) 增量评审（2026-12-04）：New-1/New-2/Important-2/3 + Minor-2
 # ---------------------------------------------------------------------------
 
-def test_suggest_cmd_replaces_full_wrapper_path(monkeypatch):
+def test_suggest_cmd_replaces_full_wrapper_path(monkeypatch, tmp_path):
     """New-1：生产 wrapper 形状（cat 全路径账本官任务书）替换后任务书路径正确。"""
     from app.services.case_unify_orchestrator import _resolve_suggest_cmd
 
@@ -584,13 +584,16 @@ def test_suggest_cmd_replaces_full_wrapper_path(monkeypatch):
                     '> agent_stdout.log 2>&1', "_"]),
         raising=False,
     )
-    task = Path("case-unify-x/case_unify_task.md")  # 相对占位（G4：测试禁 /tmp 字面量）
+    import shlex
+
+    # tmp_path = 运行时绝对路径（源码无 /tmp 字面量 → G4 安全）；断言 cat 操作数逐字正确
+    task = tmp_path / "case_unify_task.md"
     cmd = _resolve_suggest_cmd(task)
     flat = " ".join(cmd)
     assert "账本官任务书" not in flat, f"任务书 token 未替换干净：{flat[-120:]}"
-    assert str(task) in flat
-    # 不得出现拼接废路径（/docs//tmp/...）
-    assert "/docs//tmp" not in flat
+    assert f"cat {shlex.quote(str(task))}" in flat, f"cat 操作数不正确：{flat[-160:]}"
+    # 旧实现（只换文件名）会残留 `/docs/` 前缀拼废路径——绝对路径下此断言可红
+    assert "/docs/" not in flat
 
 
 def test_suggest_cmd_missing_taskbook_token_fails():
@@ -691,4 +694,83 @@ def test_fingerprint_page_change_triggers_rerun(case_env):
     fs["f-b"]["agent_md_draft"]["ledger"] = _ledger([_entry("E001", "甲公司", "某甲1", page=9)])
     again = cu.run_rule_stage(store, job_id)
     assert again["status"] == "done", "page 变化未触发重跑（指纹漏 page）"
+
+def test_suggest_cmd_double_quoted_path_shape(monkeypatch, tmp_path):
+    """Minor-3：wrapper 用 `cat "<path>"` 双引号形状也能整段替换（不残留右引号）。"""
+    import shlex
+
+    from app.services.case_unify_orchestrator import _resolve_suggest_cmd
+
+    monkeypatch.setattr(
+        settings, "AGENT_MD_AGENT_CMD",
+        json.dumps(["bash", "-c", 'dsh headless --json "$(cat \"/app/x/账本官任务书.md\")"', "_"]),
+        raising=False,
+    )
+    task = tmp_path / "t.md"
+    cmd = _resolve_suggest_cmd(task)
+    flat = " ".join(cmd)
+    assert "账本官任务书" not in flat
+    assert f"cat {shlex.quote(str(task))}" in flat
+
+
+def test_accept_endpoint_writes_suggestion_revisions(api_env):
+    """三审 C1：accept 端点走真路径（会产 revisions 场景）→ 200 + 修订落草稿。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司全称", "某甲1")],
+              order=0, filename="A卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    ib = _add_item(store, fs, job_id, "f-b", [
+        _entry("E001", "甲公司全称", "某甲1"),
+        _entry("E002", "甲公司", "某甲2"),
+    ], order=1, filename="B卷.pdf", status=JobItemStatus.AWAITING_REVIEW)
+    job = store.get_job(job_id)
+    state = {"suggestions": [{"id": "s1", "canonical_quote": "甲公司全称",
+                              "aliases": ["甲公司"], "evidence": "简称", "confidence": "high",
+                              "status": "pending"}], "suggestions_status": "done"}
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    resp = client.post(f"/api/v1/jobs/{job_id}/case-suggestions/s1/decide",
+                       json={"decide": "accept"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("revisions_written", 0) >= 1
+    draft = store.get_item_review_draft(ib) or {}
+    revs = {str(r.get("id")): r for r in draft.get("agent_md_ledger_revisions") or []}
+    assert revs.get("E002", {}).get("replacement") == "某甲1"
+
+
+def test_approve_non_owner_404(api_env):
+    """I-7 反向：非 owner 访问 agent_batch approve → 404（先 owner 后类型）。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH, owner_id="other-user")
+    item_id = _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲", "某甲1")],
+                        status=JobItemStatus.AWAITING_REVIEW)
+    resp = client.post(f"/api/v1/jobs/{job_id}/items/{item_id}/review/approve")
+    assert resp.status_code == 404
+
+
+def test_case_mapping_exposes_same_value_groups(api_env):
+    """I-1 反向：同值多写法组透出（前端警示数据面）。"""
+    store, fs = api_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "张三丰", "张某1", etype="人名")],
+        [_entry("E001", "张三", "张某1", etype="人名")])[0]
+    cu.run_rule_stage(store, job_id)
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    assert resp.json().get("same_value_groups"), "same_value_groups 未透出"
+
+
+def test_gate_ensure_stage_error_409(api_env, monkeypatch):
+    """I-6 反向：ensure_rule_stage 抛 CaseUnifyError → AppError(409)。"""
+    store, fs = api_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")])[0]
+
+    def _boom(store_, job_id_):
+        raise cu.CaseUnifyError("rule exploded")
+
+    monkeypatch.setattr("app.services.case_unify_orchestrator.run_rule_stage", _boom)
+    from app.services.job_management_service import _assert_case_unify_ready
+
+    with pytest.raises(AppError) as exc:
+        _assert_case_unify_ready(store, store.get_job(job_id))
+    assert exc.value.error_code == "CASE_UNIFY_FAILED"
 

@@ -7,7 +7,7 @@
 //   * 别名归一建议制——逐条 accept/reject；pending 未清零时确认出稿被后端 409
 //     （CASE_SUGGESTIONS_PENDING），本组件把「先去处置建议」提示出来。
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   decideCaseSuggestion,
@@ -28,6 +28,8 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const pollingRef = useRef(false);
 
   const load = useCallback(async (opts?: { keepNonEmptySuggestions?: boolean }) => {
     if (!jobId) {
@@ -57,11 +59,36 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     }
   }, [jobId]);
 
+  const pollUntilDone = useCallback(async () => {
+    // 单例：重复点击/重挂载不叠加并发轮询；卸载即停；上限 1800s（覆盖 180+60n 服务端超时）
+    if (pollingRef.current) return;
+    pollingRef.current = true;
+    try {
+      for (let i = 0; i < 1800; i += 1) {
+        const mapping = await load({ keepNonEmptySuggestions: true });
+        if (!mountedRef.current || !mapping || mapping.suggestions_status !== 'running') return;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    } finally {
+      pollingRef.current = false;
+    }
+  }, [load]);
+
   useEffect(() => {
+    mountedRef.current = true;
     setSuggestions([]);
     setData(null);
-    void load();
-  }, [load]);
+    void load().then((mapping) => {
+      // Minor-5：重挂载时服务端仍在 running → 自动恢复轮询（否则按钮被禁用只能刷新整页）
+      if (mapping?.suggestions_status === 'running') {
+        void pollUntilDone();
+      }
+    });
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [load, pollUntilDone]);
+
 
   const onGenerate = useCallback(async () => {
     if (!jobId) return;
@@ -69,18 +96,13 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     setError(null);
     try {
       await generateCaseSuggestions(jobId);
-      // C4 后台契约：started=true，轮询 suggestions_status 直到非 running
-      for (let i = 0; i < 600; i += 1) {
-        const mapping = await load({ keepNonEmptySuggestions: true });
-        if (!mapping || mapping.suggestions_status !== 'running') break;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
+      await pollUntilDone();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBusy(false);
     }
-  }, [jobId, load]);
+  }, [jobId, pollUntilDone]);
 
   const onDecide = useCallback(
     async (sid: string, decide: 'accept' | 'reject') => {

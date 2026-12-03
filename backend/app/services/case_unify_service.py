@@ -139,7 +139,7 @@ def rule_unify(ledgers: list[CaseLedger]) -> RuleUnifyResult:
             if str(e.get("action") or "") == "pseudonym":
                 pending.append((case, e))
 
-    for _case, e in pending:
+    for case, e in pending:
         q = str(e.get("quote") or "")
         if not q or q in entity_target:
             continue  # 同 quote 同实体：已分配
@@ -176,6 +176,7 @@ def rule_unify(ledgers: list[CaseLedger]) -> RuleUnifyResult:
                     "quote": q,
                     "kept": {"action": "pseudonym", "replacement": new_rep},
                     "dropped": {"action": "pseudonym", "replacement": eff},
+                    "item_id": case.item_id,
                     "entry_id": e.get("id"),
                     "reason": "collision_split",
                     "other_quote": owner,

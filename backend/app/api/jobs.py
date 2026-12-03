@@ -726,9 +726,16 @@ async def get_case_mapping(
     # （state.rule.revisions_by_item，完成态 review_draft 被清空后仍有效）+ 草稿合并。
     agg: dict[str, dict[str, Any]] = {}
     rule_revs_by_item = (state.get("rule") or {}).get("revisions_by_item") or {}
+    from app.services.case_unify_service import suggestions_as_revisions as _sugg_revs
+
+    # I-2（三审）：已确认建议的修订同样要投影（完成态 review_draft 被清后不回落 base）
+    accepted_revs_by_item = _sugg_revs(state, ledgers)
     for case in ledgers:
         revisions: dict[str, dict] = {}
         for r in rule_revs_by_item.get(case.item_id) or []:
+            if isinstance(r, dict) and r.get("id"):
+                revisions[str(r["id"])] = r
+        for r in accepted_revs_by_item.get(case.item_id) or []:
             if isinstance(r, dict) and r.get("id"):
                 revisions[str(r["id"])] = r
         try:
@@ -737,7 +744,7 @@ async def get_case_mapping(
             draft = {}
         for r in draft.get("agent_md_ledger_revisions") or []:
             if isinstance(r, dict) and r.get("id"):
-                revisions[str(r["id"])] = r
+                revisions[str(r["id"])] = r  # 草稿最新优先
         for e in (case.ledger.get("entries") or []):
             if not isinstance(e, dict) or e.get("action") in ("keep", "describe"):
                 continue  # describe=图块说明（长文本），案级表噪音（门⑥ Minor-3）
@@ -854,16 +861,29 @@ async def decide_case_suggestion(
         raise HTTPException(status_code=404, detail="suggestion not found")
     if target.get("status") != "pending":
         raise HTTPException(status_code=409, detail=f"建议已处置（{target.get('status')}）")
+    # 三审 C1：先写修订（失败即抛、内存状态回滚、不落库），成功后才持久化裁决——
+    # 此前先落 accepted 再写修订，写失败（如调用点签名不一致）会造成「已接受但无效果」半状态。
+    prev_status = target.get("status")
     target["status"] = "accepted" if decide == "accept" else "rejected"
-    store.update_job_config(job_id, save_case_state(config, state))
+    written = 0
     if decide == "accept":
-        ledgers = cu.collect_case_ledgers(store, job_id)
         from app.services.case_unify_service import suggestions_as_revisions
 
-        revs = suggestions_as_revisions(state, ledgers)
-        if revs:
-            cu._write_item_revisions(store, revs)
-    return {"job_id": job_id, "suggestion_id": suggestion_id, "status": target["status"]}
+        try:
+            ledgers = cu.collect_case_ledgers(store, job_id)
+            revs = suggestions_as_revisions(state, ledgers)
+            if revs:
+                written = cu._write_item_revisions(store, revs, source="suggestion")
+        except Exception:
+            target["status"] = prev_status
+            raise
+    store.update_job_config(job_id, save_case_state(config, state))
+    return {
+        "job_id": job_id,
+        "suggestion_id": suggestion_id,
+        "status": target["status"],
+        "revisions_written": written,
+    }
 
 
 @router.post("/{job_id}/submit", response_model=JobResponse)

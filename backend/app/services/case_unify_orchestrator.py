@@ -93,17 +93,22 @@ def collect_case_ledgers(store, job_id: str) -> list[CaseLedger]:
 
 def collect_failed_items(store, job_id: str) -> list[dict]:
     """失败 item（I2 显式挂账载体：case-mapping 响应与前端警示的数据面）。"""
+    from app.services.file_management_service import file_store
     from app.services.job_models import JobItemStatus
 
     failed: list[dict] = []
     for it in store.list_items(job_id):
-        if it.get("status") == JobItemStatus.FAILED.value:
-            failed.append({
-                "item_id": str(it.get("id") or ""),
-                "filename": str(it.get("original_filename") or it.get("filename") or it.get("file_id") or ""),
-                "status": "failed",
-                "error": str(it.get("error_message") or ""),
-            })
+        if it.get("status") != JobItemStatus.FAILED.value:
+            continue
+        info = file_store.get(str(it.get("file_id"))) or {}
+        failed.append({
+            "item_id": str(it.get("id") or ""),
+            "filename": str(info.get("original_filename")
+                            or info.get("filename")
+                            or it.get("file_id") or ""),
+            "status": "failed",
+            "error": str(it.get("error_message") or ""),
+        })
     return failed
 
 
@@ -136,8 +141,11 @@ def merge_revisions(existing: list | None, new: list[dict], *, source: str) -> l
         explicit = str(r.get("source") or "")
         if explicit:
             return explicit == source
-        # 兼容无 source 的历史条目：按 note 前缀归到 rule 通道
-        return source == "rule" and str(r.get("note") or "").startswith(CASE_REVISION_NOTE_PREFIX)
+        # 兼容无 source 的历史条目：按 note 内容细分通道（「案级归一建议」=suggestion）
+        note = str(r.get("note") or "")
+        if note.startswith(f"{CASE_REVISION_NOTE_PREFIX}建议"):
+            return source == "suggestion"
+        return source == "rule" and note.startswith(CASE_REVISION_NOTE_PREFIX)
 
     kept = [r for r in (existing or []) if isinstance(r, dict) and not _is_source(r)]
     tagged = []
@@ -317,13 +325,13 @@ def _resolve_suggest_cmd(task_path: Path) -> list[str]:
     # 生产 wrapper 形状：`... "$(cat /app/app/services/.../账本官任务书.md)"`——
     # 必须替换**整段 cat 参数**（含全路径），只换文件名会把路径拼成
     # `/docs//tmp/...`（门⑥ New-1）。正则匹配 `cat <...>账本官任务书.md` 整段。
-    pattern = re.compile(r"cat\s+\S*账本官任务书\.md")
+    pattern = re.compile(r"cat\s+\"?[^\s\"]*账本官任务书\.md\"?")
     for part in cmd:
         if isinstance(part, str) and "账本官任务书" in part:
             new_part, n = pattern.subn(f"cat {shlex.quote(task_str)}", part)
-            if n == 0:
+            if n == 0 or "账本官任务书" in new_part:
                 raise CaseUnifyError(
-                    f"命令模板含任务书字样但形状不可识别（未匹配 cat <path>账本官任务书.md）：{part[:80]!r}"
+                    f"命令模板含任务书字样但形状不可识别（未完整替换 cat 任务书参数）：{part[:80]!r}"
                 )
             out.append(new_part)
             replaced = True
