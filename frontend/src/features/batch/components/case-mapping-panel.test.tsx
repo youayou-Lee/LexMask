@@ -25,6 +25,10 @@ const MAPPING = {
   suggestions_status: 'not_generated',
   suggestions_error: null,
   pending_suggestions: 0,
+  same_value_groups: [],
+  failed_items: [],
+  suggestions: [],
+  suggestions_history: [],
   rows: [
     {
       id: 'E001',
@@ -91,5 +95,37 @@ describe('CaseMappingPanel', () => {
   it('jobId 为空不渲染', () => {
     const { container } = render(<CaseMappingPanel jobId={null} />);
     expect(container.innerHTML).toBe('');
+  });
+
+  it('服务端已有建议时展开即可见（I8 读取面）', async () => {
+    getCaseMapping.mockResolvedValue({
+      ...MAPPING,
+      suggestions_status: 'done',
+      suggestions: [
+        {
+          id: 'srv1',
+          canonical_quote: '甲公司全称',
+          aliases: ['甲公司'],
+          evidence: '简称写法',
+          confidence: 'high',
+          status: 'pending',
+        },
+      ],
+      pending_suggestions: 1,
+    });
+    render(<CaseMappingPanel jobId="j1" />);
+    fireEvent.click(await screen.findByTestId('case-mapping-toggle'));
+    await waitFor(() => expect(screen.getByTestId('case-suggestion-srv1')).toBeTruthy());
+    expect(screen.getByTestId('case-suggestion-accept-srv1')).toBeTruthy();
+  });
+
+  it('失败文件显式挂账警示（I2）', async () => {
+    getCaseMapping.mockResolvedValue({
+      ...MAPPING,
+      failed_items: [{ item_id: 'i2', filename: 'C卷.pdf', status: 'failed', error: 'parse' }],
+    });
+    render(<CaseMappingPanel jobId="j1" />);
+    fireEvent.click(await screen.findByTestId('case-mapping-toggle'));
+    await waitFor(() => expect(screen.getByTestId('case-mapping-failed-items')).toBeTruthy());
   });
 });

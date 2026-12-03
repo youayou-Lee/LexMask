@@ -931,6 +931,7 @@ const zhBase: Record<string, string> = {
   'batch.caseMapping.accepted': '已接受',
   'batch.caseMapping.rejected': '已驳回',
   'batch.caseMapping.pendingGuard': '存在未处置建议，确认出稿会被拦截（请先逐条处置）',
+  'batch.caseMapping.failedItemsNote': '有 {n} 个文件处理失败（未纳入案级映射，可在任务项重试）',
   'batchWizard.step4.reviewableProgress': '可审阅 {ready}/{total}',
   'batchWizard.step4.backgroundRecognitionRunning': '后台识别仍在进行',
   'batchWizard.step4.backgroundRecognitionHint':

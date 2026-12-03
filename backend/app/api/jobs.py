@@ -703,36 +703,53 @@ async def get_case_mapping(
 ) -> dict[str, Any]:
     """案级映射表（派生视图，Issue#403）：实体 → 替换值 → 文件×页 聚合。
 
-    不落第二真源：实时从各 item 草稿账本 + 案级修订投影；含案级状态摘要与
-    冲突清单（规则层确定性产出），别名建议另表（/case-suggestions）。
+    投影规则（门⑥ I4）：各 item 账本先套该 item 的 `agent_md_ledger_revisions`
+    （案级/手工修订），再聚合——与单条映射视图（get_agent_md_mapping）同源，
+    规则层统一后的实体在案级表里是一行。另带失败 item 显式挂账（I2）与建议全量（I8）。
     """
     from app.services import case_unify_orchestrator as cu
     from app.services.case_unify_service import pending_suggestion_count
 
     job = store.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        _jms.assert_job_owner(job, owner_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     if str(job.get("job_type") or "") != "agent_batch":
         raise HTTPException(status_code=400, detail="仅供料批量任务有案级映射表")
-    if str(job.get("owner_id") or "") not in ("", owner_id) and owner_id != "local_user":
-        raise HTTPException(status_code=404, detail="job not found")
 
     ledgers = cu.collect_case_ledgers(store, job_id)
-    state = cu.load_case_state(job.get("config"))
-    # 聚合：quote/replacement → {type, action, files:[{item_id, filename, pages:[...]}]}
+    state = cu.load_case_state(cu._job_config(job))
+    failed_items = cu.collect_failed_items(store, job_id)
+
+    # I4：套 revisions 投影后再聚合
     agg: dict[str, dict[str, Any]] = {}
     for case in ledgers:
+        revisions = {}
+        try:
+            draft = store.get_item_review_draft(case.item_id) or {}
+        except KeyError:
+            draft = {}
+        for r in draft.get("agent_md_ledger_revisions") or []:
+            if isinstance(r, dict) and r.get("id"):
+                revisions[str(r["id"])] = r
         for e in (case.ledger.get("entries") or []):
             if not isinstance(e, dict) or e.get("action") == "keep":
                 continue
-            quote = str(e.get("quote") or "")
+            eid = str(e.get("id") or "")
+            action = str(e.get("action") or "")
             rep = e.get("replacement")
-            key = f"{e.get('action')}|{quote}|{rep}"
+            rev = revisions.get(eid)
+            if isinstance(rev, dict):
+                action = str(rev.get("action") or action)
+                rep = rev.get("replacement")
+            quote = str(e.get("quote") or "")
+            key = f"{action}|{quote}|{rep}"
             slot = agg.get(key)
             if slot is None:
                 slot = agg[key] = {
                     "id": e.get("id"),
-                    "action": str(e.get("action") or ""),
+                    "action": action,
                     "original_text": quote,
                     "replacement": rep,
                     "entity_type": str(e.get("type") or ""),
@@ -744,15 +761,19 @@ async def get_case_mapping(
                 "filename": case.filename,
                 "pages": pages,
             })
-    rows = sorted(agg.values(), key=lambda r: (r["entity_type"], str(r["original_text"]))[:2])
+    rows = sorted(agg.values(), key=lambda r: (r["entity_type"], str(r["original_text"])))
     return {
         "job_id": job_id,
         "status": state.get("status") or "not_run",
         "rule_summary": (state.get("rule") or {}).get("summary") or {},
         "conflicts": (state.get("rule") or {}).get("conflicts") or [],
+        "same_value_groups": (state.get("rule") or {}).get("same_value_groups") or [],
+        "failed_items": failed_items,
         "suggestions_status": state.get("suggestions_status") or "not_generated",
         "suggestions_error": state.get("suggestions_error"),
         "pending_suggestions": pending_suggestion_count(state),
+        "suggestions": state.get("suggestions") or [],
+        "suggestions_history": state.get("suggestions_history") or [],
         "rows": rows,
     }
 
@@ -763,19 +784,38 @@ async def generate_case_suggestions(
     store: JobStore = Depends(get_job_store),
     owner_id: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    """生成别名建议（一案一次 agent 调用；失败=跳过建议+显式记录，不阻断确认外的动作）。"""
+    """生成别名建议（一案一次 agent 调用；后台线程执行，立即返回 started）。
+
+    C4：agent 等待是阻塞调用，放 ``asyncio.to_thread`` 里跑；端点先返回
+    ``{started: true}``，前端轮询 case-mapping 的 suggestions_status。
+    C7：owner 校验（建议内容含原文真值，仅 job 归属者可触发）。
+    """
     from app.services import case_unify_orchestrator as cu
 
     job = store.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        _jms.assert_job_owner(job, owner_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     if str(job.get("job_type") or "") != "agent_batch":
         raise HTTPException(status_code=400, detail="仅供料批量任务有案级建议")
-    if state := cu.load_case_state(job.get("config")):
-        if state.get("suggestions_status") == "running":
-            raise HTTPException(status_code=409, detail="建议生成中，请稍候")
-    result = await cu.generate_suggestions(store, job_id)
-    return result
+    state = cu.load_case_state(cu._job_config(job))
+    if state.get("suggestions_status") == "running":
+        raise HTTPException(status_code=409, detail="建议生成中，请稍候")
+    # running 由 generate_suggestions 首行自写（防止窗口期竞态：这里同步预置）
+    from app.services.case_unify_service import save_case_state
+
+    pre = {**state, "suggestions_status": "running", "suggestions_error": None}
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), pre))
+
+    async def _run() -> None:
+        try:
+            await asyncio.to_thread(cu.generate_suggestions, store, job_id)
+        except Exception:
+            logger.exception("case-suggestions background task failed for job %s", job_id[:8])
+
+    asyncio.create_task(_run())
+    return {"job_id": job_id, "started": True}
 
 
 @router.post("/{job_id}/case-suggestions/{suggestion_id}/decide")
@@ -786,17 +826,23 @@ async def decide_case_suggestion(
     store: JobStore = Depends(get_job_store),
     owner_id: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    """别名建议裁决（建议制，D2）：accept → 折成修订并入各 item；reject → 持久标记。"""
+    """别名建议裁决（建议制，D2）：accept → 折成修订并入各 item；reject → 持久标记。
+
+    C7：owner 校验。I8：建议与历史都可从 case-mapping 读取（驳回持久可观察）。
+    """
     from app.services import case_unify_orchestrator as cu
     from app.services.case_unify_service import save_case_state
 
     job = store.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        _jms.assert_job_owner(job, owner_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     decide = str(body.get("decide") or "")
     if decide not in ("accept", "reject"):
         raise HTTPException(status_code=400, detail="decide 只能是 accept/reject")
-    state = cu.load_case_state(job.get("config"))
+    config = cu._job_config(job)
+    state = cu.load_case_state(config)
     suggestions = state.get("suggestions") or []
     target = next((s for s in suggestions if isinstance(s, dict) and s.get("id") == suggestion_id), None)
     if target is None:
@@ -804,7 +850,7 @@ async def decide_case_suggestion(
     if target.get("status") != "pending":
         raise HTTPException(status_code=409, detail=f"建议已处置（{target.get('status')}）")
     target["status"] = "accepted" if decide == "accept" else "rejected"
-    store.update_job_config(job_id, save_case_state(job.get("config"), state))
+    store.update_job_config(job_id, save_case_state(config, state))
     if decide == "accept":
         ledgers = cu.collect_case_ledgers(store, job_id)
         from app.services.case_unify_service import suggestions_as_revisions
@@ -999,8 +1045,15 @@ async def approve_item_review(
     owner_id: str = Depends(require_auth),
     reviewer: str = "local",
 ) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if str((job or {}).get("job_type") or "") == "agent_batch":
+        raise AppError(
+            status_code=409,
+            error_code="AGENT_BATCH_REQUIRES_CASE_CONFIRM",
+            message="供料批量的确认走映射表确认（单条/一键），不支持裸审批出码",
+        )
     try:
-        _jms.assert_job_owner(store.get_job(job_id), owner_id)
+        _jms.assert_job_owner(job, owner_id)
         return _jms.approve_review(store, job_id, item_id, reviewer=owner_id or reviewer)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1160,6 +1213,8 @@ async def commit_all_item_reviews(
         _jms.assert_job_owner(store.get_job(job_id), owner_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    # 门⑥ I1：闸在后台前同步执行（毫秒级），AppError 走全局 409 信封用户可见
+    _jms._assert_case_unify_ready(store, store.get_job(job_id))
     awaiting_count = sum(
         1
         for it in store.list_items(job_id)

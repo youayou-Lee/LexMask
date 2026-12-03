@@ -1383,9 +1383,28 @@ def _summarize_run_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _drop_decided_revisions(revisions: list, decisions: list) -> list:
+    """门⑥ I7：用户显式改判（decisions）优先——被用户操作过的条目不再被案级修订覆盖。"""
+    decided = {
+        str(d.get("id")) for d in (decisions or [])
+        if isinstance(d, dict) and d.get("id")
+    }
+    return [
+        r for r in (revisions or [])
+        if isinstance(r, dict) and str(r.get("id") or "") not in decided
+    ]
+
+
 def save_review_draft(store: JobStore, job_id: str, item_id: str, payload: dict) -> dict[str, Any]:
     get_job_and_item(store, job_id, item_id)
-    store.save_item_review_draft(item_id, payload)
+    # 门⑥ C5：payload 未携带 agent_md_ledger_revisions 时保留草稿里已有的（案级通道
+    # 维护的修订不能被 UI autosave 整份覆盖擦除）；payload 显式携带则以 payload 为准。
+    merged = dict(payload or {})
+    if not merged.get("agent_md_ledger_revisions"):
+        existing = store.get_item_review_draft(item_id) or {}
+        if existing.get("agent_md_ledger_revisions"):
+            merged["agent_md_ledger_revisions"] = existing["agent_md_ledger_revisions"]
+    store.save_item_review_draft(item_id, merged)
     store.touch_job_updated(job_id)
     return review_draft_response(store, item_id)
 
@@ -1596,9 +1615,11 @@ def _assert_case_unify_ready(store, job: dict[str, Any]) -> None:
     规则层未跑（如单文件案/历史 job）不拦（零回归）；显式失败用 AppError 让
     jobs API 层映射 409 + 机读 code。
     """
-    from app.services.case_unify_orchestrator import _job_config
+    from app.services.case_unify_orchestrator import _job_config, ensure_rule_stage
     from app.services.case_unify_service import load_case_state, pending_suggestion_count
 
+    if str(job.get("job_type") or "") == "agent_batch":
+        ensure_rule_stage(store, job)  # C1 兜底：refresh 钩子未跑（如历史 job）时补跑
     state = load_case_state(_job_config(job))
     if not state:
         return
@@ -1653,7 +1674,9 @@ async def commit_all_agent_md_reviews(
         try:
             _file_id, draft = drafts.get(item_id, (item.get("file_id"), {}))
             decisions = (draft or {}).get("agent_md_decisions") or []
-            revisions = (draft or {}).get("agent_md_ledger_revisions") or []
+            revisions = _drop_decided_revisions(
+                (draft or {}).get("agent_md_ledger_revisions") or [], decisions,
+            )
             async with _file_store_lock:
                 file_info = file_store.get(str(item["file_id"]))
             if not file_info:
@@ -1714,7 +1737,13 @@ async def commit_review(
     if item["status"] == JobItemStatus.COMPLETED.value:
         return item_to_out(item)
 
-    store.save_item_review_draft(item_id, payload)
+    # 门⑥ C5：payload 未带 revisions 时保留草稿里已有的（UI 单条确认不传 revisions）
+    merged_payload = dict(payload or {})
+    if not merged_payload.get("agent_md_ledger_revisions"):
+        existing = store.get_item_review_draft(item_id) or {}
+        if existing.get("agent_md_ledger_revisions"):
+            merged_payload["agent_md_ledger_revisions"] = existing["agent_md_ledger_revisions"]
+    store.save_item_review_draft(item_id, merged_payload)
     if item["status"] == JobItemStatus.PENDING.value:
         store.update_item_status(item_id, JobItemStatus.AWAITING_REVIEW)
 
@@ -1723,10 +1752,14 @@ async def commit_review(
     # Issue#375：账本修订（agent_md_ledger_revisions）随决策一并传入——skill 草稿
     # 按确认后备账本重跑 apply_ledger（改判=修订账本，零模型调用）。
     if str(job.get("job_type") or "") == JobType.AGENT_BATCH.value:
+        decisions = merged_payload.get("agent_md_decisions") or []
+        revisions = _drop_decided_revisions(
+            merged_payload.get("agent_md_ledger_revisions") or [], decisions,
+        )
         return await commit_agent_md_review(
             store, job, item,
-            payload.get("agent_md_decisions") or [],
-            ledger_revisions=payload.get("agent_md_ledger_revisions") or [],
+            decisions,
+            ledger_revisions=revisions,
             reviewer=reviewer,
         )
 

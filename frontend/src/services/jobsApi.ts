@@ -843,15 +843,30 @@ export type CaseMappingRow = {
   files: Array<{ item_id: string; filename: string; pages: number[] }>;
 };
 
+export type CaseMappingSuggestion = {
+  id: string;
+  canonical_quote: string;
+  aliases: string[];
+  evidence: string;
+  confidence: 'high' | 'medium';
+  status: 'pending' | 'accepted' | 'rejected';
+};
+
 export type CaseMapping = {
   job_id: string;
   /** not_run | done | failed | empty */
   status: string;
   rule_summary: Record<string, unknown>;
   conflicts: Array<Record<string, unknown>>;
+  same_value_groups: Array<Record<string, unknown>>;
+  /** I2：失败 item 显式挂账（不静默缺席案级表） */
+  failed_items: Array<{ item_id: string; filename: string; status: string; error: string }>;
   suggestions_status: string;
   suggestions_error: string | null;
   pending_suggestions: number;
+  /** I8：建议全量（刷新页面后可读，驳回持久可观察） */
+  suggestions: CaseMappingSuggestion[];
+  suggestions_history: CaseMappingSuggestion[];
   rows: CaseMappingRow[];
 };
 

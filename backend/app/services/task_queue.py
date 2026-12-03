@@ -669,6 +669,21 @@ class SimpleTaskQueue(RecognitionPipelineMixin, StructuredPipelineMixin, Redacti
         except Exception:
             logger.warning("_refresh_job_status failed for job %s", job_id[:8], exc_info=True)
 
+        # Issue#403（门⑥ C1）：案级规则层钩子——识别工人走的是本函数（jms.refresh_job_status
+        # 只有确认动作路径会调）。条件：供料批量 + 全部 item 已到可审阅/完成（含部分失败，
+        # I2：一个文件失败不应冻结整案归一）。fail-open：异常只记日志，确认入口另有兜底。
+        try:
+            if str((job or {}).get("job_type") or "") == "agent_batch" and len(items) > 1:
+                from app.services.job_store import JobItemStatus
+
+                busy = {JobItemStatus.PENDING.value, JobItemStatus.PROCESSING.value}
+                if not any(s in busy for s in sts):
+                    from app.services.case_unify_orchestrator import run_rule_stage
+
+                    run_rule_stage(store, job_id)
+        except Exception:
+            logger.warning("case_unify rule stage failed for job %s", job_id[:8], exc_info=True)
+
 
 # ------------------------------------------------------------------
 # 单例

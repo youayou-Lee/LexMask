@@ -29,20 +29,31 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { keepNonEmptySuggestions?: boolean }) => {
     if (!jobId) {
       setState('idle');
-      return;
+      return null;
     }
-    setState('loading');
+    setState((prev) => (prev === 'ready' ? prev : 'loading'));
     setError(null);
     try {
       const mapping = await getCaseMapping(jobId);
       setData(mapping);
+      // I8：建议全量以服务端为权威（刷新/重进页面后仍可处置，驳回持久可观察）；
+      // 轮询期（keepNonEmptySuggestions）服务端暂时为空时不擦掉本地已呈现的结果
+      const serverSug = Array.isArray(mapping.suggestions) ? mapping.suggestions : [];
+      setSuggestions((prev) => {
+        if (opts?.keepNonEmptySuggestions && serverSug.length === 0 && prev.length > 0) {
+          return prev;
+        }
+        return serverSug;
+      });
       setState('ready');
+      return mapping;
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
       setState('error');
+      return null;
     }
   }, [jobId]);
 
@@ -58,8 +69,15 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     setError(null);
     try {
       const out = await generateCaseSuggestions(jobId);
-      setSuggestions(Array.isArray(out.suggestions) ? out.suggestions : []);
-      await load();
+      if (Array.isArray(out.suggestions) && out.suggestions.length > 0) {
+        setSuggestions(out.suggestions);
+      }
+      // C4 后台契约：started=true 时轮询 suggestions_status，直到非 running
+      for (let i = 0; i < 100; i += 1) {
+        const mapping = await load({ keepNonEmptySuggestions: true });
+        if (!mapping || mapping.suggestions_status !== 'running') break;
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -135,6 +153,19 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
           )}
           {state === 'ready' && (
             <>
+              {(data?.failed_items?.length ?? 0) > 0 && (
+                <p
+                  className="mb-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+                  data-testid="case-mapping-failed-items"
+                >
+                  {t('batch.caseMapping.failedItemsNote').replace(
+                    '{n}',
+                    String(data?.failed_items?.length ?? 0),
+                  )}
+                  {' '}
+                  {(data?.failed_items ?? []).map((f) => f.filename).join('、')}
+                </p>
+              )}
               {conflicts > 0 && (
                 <p
                   className="mb-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800"

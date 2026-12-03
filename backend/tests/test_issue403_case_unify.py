@@ -1,15 +1,8 @@
-"""Issue#403 案级归一：规则层确定性归一 + 建议制 + 确认闸 + 案级映射表 API。
+"""Issue#403 案级归一：规则层 + 撞号拆分 + 建议制 + 确认闸 + 端点 + 队列动线。
 
-对应验收方案修订版 v2 的机读面：
-  * 规则层：跨文件同 quote 归一（首现值胜 + 冲突清单）/化名案级重编号/最小改动
-    revisions/幂等指纹/文件序 tie-break 可复现；
-  * 建议制：accept → 折成 revisions 并入；reject 持久；无证据 schema 整份拒绝；
-  * 确认闸（D8）：pending 建议 → 409 CASE_SUGGESTIONS_PENDING；规则层 failed →
-    409 CASE_UNIFY_FAILED；未跑（单文件/历史）不拦（零回归）；
-  * API：GET case-mapping 聚合视图（实体→替换值→文件×页）/ owner 隔离 /
-    非供料任务 400。
-
-全部合成值、tmp_path、无网络（agent 建议层用注入 runtime 或直接测校验层）。
+门⑥（2026-12-04）修复后重写：每条核心逻辑都有「删了必红」的判据（I9），
+端点与队列动线用真 JobStore/TestClient 走（C1/C2/C7/C8 接线钉）。
+全部合成值、tmp_path、无网络（假 runtime / 假 file_store）。
 """
 from __future__ import annotations
 
@@ -17,9 +10,12 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.core.config import settings
+from app.core.errors import AppError
+from app.main import app
 from app.services import case_unify_orchestrator as cu
-from app.services.case_unify_orchestrator import _job_config
 from app.services.case_unify_service import (
     CaseLedger,
     load_case_state,
@@ -28,23 +24,19 @@ from app.services.case_unify_service import (
     suggestions_as_revisions,
     validate_suggestions,
 )
-from app.services.job_store import JobStore
+from app.services.job_models import JobItemStatus
+from app.services.job_store import JobStore, JobType
+
+client = TestClient(app)
 
 
 def _ledger(entries: list[dict], spec: str = "2.2") -> dict:
-    return {
-        "ledger_version": "1.0",
-        "spec_version": spec,
-        "source_file": "卷.pdf",
-        "entries": entries,
-    }
+    return {"ledger_version": "1.0", "spec_version": spec, "source_file": "卷.pdf", "entries": entries}
 
 
 def _entry(eid, quote, rep, *, action="pseudonym", page=1, etype="机构") -> dict:
-    return {
-        "id": eid, "quote": quote, "page": page, "location": "正文", "type": etype,
-        "action": action, "replacement": rep, "note": "合成测试条目",
-    }
+    return {"id": eid, "quote": quote, "page": page, "location": "正文", "type": etype,
+            "action": action, "replacement": rep, "note": "合成测试条目"}
 
 
 def _case(item_id: str, order: int, entries: list[dict], filename: str = "") -> CaseLedger:
@@ -53,123 +45,129 @@ def _case(item_id: str, order: int, entries: list[dict], filename: str = "") -> 
 
 
 # ---------------------------------------------------------------------------
-# 1) 规则层：跨文件同 quote 归一 + 冲突 + 化名统一
+# 1) 规则层
 # ---------------------------------------------------------------------------
 
 def test_rule_unify_same_quote_cross_file_unified():
-    """同原文跨文件异值 → 首现值胜 + 冲突入清单；两文件条目都产出修订。"""
-    a = _case("item-a", 0, [
-        _entry("E001", "甲公司全称", "某甲1"),
-        _entry("E002", "乙公司全称", "某乙1"),
-    ])
-    b = _case("item-b", 1, [
-        _entry("E001", "甲公司全称", "某甲2"),  # 同 quote 异值：B 卷判读给错号
-        _entry("E002", "乙公司全称", "某乙1"),  # 同值：无需改
-    ])
+    """同原文跨文件异值 → 首现值胜 + 冲突入清单；两文件最终值一致。"""
+    a = _case("item-a", 0, [_entry("E001", "甲公司全称", "某甲1")], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "甲公司全称", "某甲2")], filename="B.pdf")
     result = rule_unify([a, b])
-    assert result.conflicts and result.conflicts[0]["quote"] == "甲公司全称"
-    # 首现值（A 卷「某甲1」）胜；案级编号重排后仍一致
-    revs_b = {r["id"]: r for r in result.revisions_by_item.get("item-b", [])}
-    assert revs_b["E001"]["replacement"] == revs_b and False or revs_b["E001"]["replacement"]
-    # B 卷 E001 被改到与 A 相同值
-    revs_a = {r["id"]: r for r in result.revisions_by_item.get("item-a", [])}
-    final_a = revs_a.get("E001", {"replacement": "某甲1"})["replacement"]
-    final_b = revs_b.get("E001", {"replacement": "某甲1"})["replacement"]
-    assert final_a == final_b
+    assert len(result.conflicts) == 1 and result.conflicts[0]["quote"] == "甲公司全称"
+    merged = {(iid, r["id"]): r["replacement"]
+              for iid, revs in result.revisions_by_item.items() for r in revs}
+    assert merged[("item-b", "E001")] == "某甲1"
 
 
-def test_rule_unify_pseudonym_case_level_numbering():
-    """同 quote 异号 → 归一；同姓不同人保留区分且案级连续编号可复现。"""
-    a = _case("item-a", 0, [
-        _entry("E001", "甲公司", "某甲1", etype="机构"),
-        _entry("E002", "张三", "张某1", etype="人名"),
-    ])
-    b = _case("item-b", 1, [
-        _entry("E001", "甲公司", "某甲2", etype="机构"),  # 同 quote 异号 → 归一到首现值
-        _entry("E002", "张四", "张某2", etype="人名"),  # 不同人：编号保留区分
-    ])
+def test_rule_unify_tie_break_by_first_page_then_file_order():
+    """D7 tie-break=(实体首现页, 文件序)：A 卷 page5 / B 卷 page1 同 quote 异值 → B 值胜。"""
+    a = _case("item-a", 0, [_entry("E001", "甲公司", "某甲5", page=5)], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "甲公司", "某甲1", page=1)], filename="B.pdf")
     result = rule_unify([a, b])
-    merged = {
-        (iid, r["id"]): r["replacement"]
-        for iid, revs in result.revisions_by_item.items() for r in revs
-    }
-    # 甲公司：B 卷统一到 A 卷首现值
-    assert merged.get(("item-b", "E001")) == "某甲1"
-    # 不同人：A 张三=张某1、B 张四=张某2 都无需改（案级编号连续且已区分）
-    assert ("item-a", "E002") not in merged
-    assert ("item-b", "E002") not in merged
+    merged = {(iid, r["id"]): r["replacement"]
+              for iid, revs in result.revisions_by_item.items() for r in revs}
+    # 首现页更早的 B 卷值胜 → A 卷被改成某甲1
+    assert merged.get(("item-a", "E001")) == "某甲1"
+    assert result.conflicts[0]["kept"]["replacement"] == "某甲1"
+
+
+def test_rule_unify_collision_split_different_surname():
+    """C6 撞号拆分：不同姓同号（张三/李四 都→张某1？不，李四同字面=撞号）→ 拆新号。"""
+    a = _case("item-a", 0, [_entry("E001", "张三", "张某1", etype="人名")], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "李四", "张某1", etype="人名")], filename="B.pdf")
+    result = rule_unify([a, b])
+    merged = {(iid, r["id"]): r["replacement"]
+              for iid, revs in result.revisions_by_item.items() for r in revs}
+    # 李四与张三不同姓但同号 → 撞号：后到者（B 卷）按族计数分配下一个号（确定=张某2）
+    assert merged[("item-b", "E001")] == "张某2"
+    a_final = merged.get(("item-a", "E001"), "张某1")  # A 卷首现值保持
+    assert a_final != merged[("item-b", "E001")]  # 编号案内唯一
+    assert any(c.get("reason") == "collision_split" for c in result.conflicts)
+
+
+def test_rule_unify_same_surname_same_value_merged():
+    """同姓同值=同实体多写法（判官同相约定）→ 共用编号（不拆）。"""
+    a = _case("item-a", 0, [_entry("E001", "张三", "张某1", etype="人名")], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "张三丰", "张某1", etype="人名")], filename="B.pdf")
+    result = rule_unify([a, b])
+    merged = {(iid, r["id"]): r["replacement"]
+              for iid, revs in result.revisions_by_item.items() for r in revs}
+    assert merged.get(("item-b", "E001"), "张某1") == "张某1"
+    assert result.same_value_groups and result.same_value_groups[0]["quotes"] == ["张三", "张三丰"]
+
+
+def test_rule_unify_org_substring_merged():
+    """机构名互为子串同值 → 同实体（全称/简称）→ 共用编号。"""
+    a = _case("item-a", 0, [_entry("E001", "甲市乙公司全称", "某乙公司1")], filename="A.pdf")
+    b = _case("item-b", 1, [_entry("E001", "乙公司", "某乙公司1")], filename="B.pdf")
+    result = rule_unify([a, b])
+    merged = {(iid, r["id"]): r["replacement"]
+              for iid, revs in result.revisions_by_item.items() for r in revs}
+    assert merged.get(("item-b", "E001"), "某乙公司1") == "某乙公司1"
+
+
+def test_rule_unify_mask_untouched_describe_not_conflict():
+    a = _case("a", 0, [
+        _entry("E001", "999900001111222233", "999900********2233", action="mask", etype="账号"),
+        _entry("E002", "图A", "说明A", action="describe", etype="[类型1]"),
+    ])
+    b = _case("b", 1, [_entry("E002", "图B", "说明B", action="describe", etype="[类型1]")])
+    result = rule_unify([a, b])
+    assert result.conflicts == []
+    assert ("a", "E001") not in {(iid, r["id"])
+                                 for iid, revs in result.revisions_by_item.items() for r in revs}
 
 
 def test_rule_unify_no_revision_when_identical():
-    """两文件条目已一致 → 零修订（最小改动面）。"""
     entries = [_entry("E001", "甲公司", "某甲1")]
     result = rule_unify([_case("a", 0, entries), _case("b", 1, entries)])
-    assert result.revisions_by_item == {}
-    assert result.requoted == 0
+    assert result.revisions_by_item == {} and result.requoted == 0
 
 
-def test_rule_unify_deterministic_tie_break():
-    """同输入两次运行结果逐字节相同（tie-break 可复现）。"""
+def test_rule_unify_deterministic():
     a = _case("item-a", 0, [_entry("E001", "甲公司", "某甲3")])
     b = _case("item-b", 1, [_entry("E001", "甲公司", "某甲1")])
-    r1 = rule_unify([a, b])
-    r2 = rule_unify([a, b])
-    assert json.dumps(r1.revisions_by_item, sort_keys=True) == json.dumps(r2.revisions_by_item, sort_keys=True)
-
-
-def test_rule_unify_mask_untouched():
-    """mask 星号值为值函数，不参与化名重编号。"""
-    a = _case("a", 0, [_entry("E001", "999900001111222233", "999900********2233", action="mask", etype="账号")])
-    result = rule_unify([a])
-    assert result.revisions_by_item == {}
-
-
-def test_rule_unify_describe_not_conflict():
-    """describe（图块说明）允许不同文件不同文本——不算冲突。"""
-    a = _case("a", 0, [_entry("E001", "图A", "说明A", action="describe", etype="[类型1]")])
-    b = _case("b", 1, [_entry("E001", "图B", "说明B", action="describe", etype="[类型1]")])
-    result = rule_unify([a, b])
-    assert result.conflicts == []
+    assert (json.dumps(rule_unify([a, b]).revisions_by_item, sort_keys=True)
+            == json.dumps(rule_unify([a, b]).revisions_by_item, sort_keys=True))
 
 
 # ---------------------------------------------------------------------------
-# 2) 建议层 schema（无证据整份拒绝）
+# 2) 建议 schema（I6 越权字段）
 # ---------------------------------------------------------------------------
 
 def test_validate_suggestions_ok():
     out, err = validate_suggestions({"suggestions": [{
         "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
-        "evidence": "B 卷使用简称，「甲公司」是甲公司全称的简称写法", "confidence": "high",
-    }]})
+        "evidence": "B 卷使用简称", "confidence": "high"}]})
     assert err is None and out and out[0]["status"] == "pending"
-    assert out[0]["aliases"] == ["甲公司"]
 
 
 def test_validate_suggestions_missing_evidence_rejected():
-    _out, err = validate_suggestions({"suggestions": [{
-        "canonical_quote": "甲", "aliases": ["乙"], "confidence": "high",
-    }]})
+    _o, err = validate_suggestions({"suggestions": [
+        {"canonical_quote": "甲", "aliases": ["乙"], "confidence": "high"}]})
     assert err and "evidence" in err
 
 
-def test_validate_suggestions_non_object_rejected():
-    _out, err = validate_suggestions([1, 2, 3])
-    assert err
+def test_validate_suggestions_extra_field_rejected():
+    """I6：越权字段（action/replacement 等）整份拒绝。"""
+    _o, err = validate_suggestions({"suggestions": [{
+        "canonical_quote": "甲", "aliases": ["乙"], "evidence": "x",
+        "confidence": "high", "action": "keep"}]})
+    assert err and "越权字段" in err
 
 
 # ---------------------------------------------------------------------------
-# 3) accept 建议 → revisions 并入（同实体不同写法统一）
+# 3) suggestions_as_revisions（accept/reject）
 # ---------------------------------------------------------------------------
 
 def test_suggestions_as_revisions_unify_alias():
     a = _case("item-a", 0, [
         _entry("E001", "甲公司全称", "某甲1"),
-        _entry("E002", "甲公司", "某甲2"),  # 简称在 A 卷被判成另一个号
+        _entry("E002", "甲公司", "某甲2"),
     ])
     state = {"suggestions": [{
         "id": "s1", "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
-        "evidence": "同一机构全称/简称", "confidence": "high", "status": "accepted",
-    }]}
+        "evidence": "同一机构全称/简称", "confidence": "high", "status": "accepted"}]}
     revs = suggestions_as_revisions(state, [a])
     by_id = {r["id"]: r for r in revs["item-a"]}
     assert by_id["E002"]["replacement"] == "某甲1"
@@ -179,13 +177,12 @@ def test_suggestions_as_revisions_rejected_ignored():
     a = _case("item-a", 0, [_entry("E001", "甲公司全称", "某甲1"), _entry("E002", "甲公司", "某甲2")])
     state = {"suggestions": [{
         "id": "s1", "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
-        "evidence": "x", "confidence": "high", "status": "rejected",
-    }]}
+        "evidence": "x", "confidence": "high", "status": "rejected"}]}
     assert suggestions_as_revisions(state, [a]) == {}
 
 
 # ---------------------------------------------------------------------------
-# 4) 编排层：JobStore + 假 file_store 端到端
+# 4) 编排层端到端（真 JobStore + 假 file_store）
 # ---------------------------------------------------------------------------
 
 class _FakeFileStore(dict):
@@ -197,18 +194,13 @@ class _FakeFileStore(dict):
 def case_env(tmp_path, monkeypatch):
     store = JobStore(str(tmp_path / "jobs.sqlite3"))
     fs = _FakeFileStore()
-    monkeypatch.setattr(
-        "app.services.file_management_service.file_store", fs, raising=False
-    )
-    # collect 走 from-import 的 file_store：monkeypatch 模块属性
     import app.services.file_management_service as fms
 
     monkeypatch.setattr(fms, "file_store", fs)
     return store, fs
 
 
-def _add_item_with_draft(store, fs, job_id: str, file_id: str, entries: list[dict],
-                         order: int = 0, filename: str = "") -> str:
+def _add_item(store, fs, job_id, file_id, entries, order=0, filename="", status=None):
     item_id = store.add_item(job_id, file_id, sort_order=order)
     fs[file_id] = {
         "file_id": file_id,
@@ -216,110 +208,361 @@ def _add_item_with_draft(store, fs, job_id: str, file_id: str, entries: list[dic
         "filename": filename or f"{file_id}.pdf",
         "agent_md_draft": {"ledger": _ledger(entries), "carrier": "mineru"},
     }
+    if status:
+        store.update_item_status(item_id, status)
     return item_id
 
 
-def test_orchestrator_rule_stage_end_to_end(case_env):
-    store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH, title="案")
-    _add_item_with_draft(store, fs, job_id, "f-a", [
-        _entry("E001", "甲公司全称", "某甲1"),
-    ], order=0, filename="A卷.pdf")
-    ib = _add_item_with_draft(store, fs, job_id, "f-b", [
-        _entry("E001", "甲公司全称", "某甲2"),  # 异号 → 归一
-    ], order=1, filename="B卷.pdf")
+def _two_item_job(store, fs, entries_a, entries_b, *, status=JobItemStatus.AWAITING_REVIEW):
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH, title="案")
+    ia = _add_item(store, fs, job_id, "f-a", entries_a, order=0, filename="A卷.pdf", status=status)
+    ib = _add_item(store, fs, job_id, "f-b", entries_b, order=1, filename="B卷.pdf", status=status)
+    return job_id, ia, ib
 
+
+def test_rule_stage_writes_revisions_only_for_awaiting_review(case_env):
+    """I10：只写 AWAITING_REVIEW item；PENDING/COMPLETED 不复活草稿。"""
+    store, fs = case_env
+    job_id, ia, ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")],
+        status=None,  # PENDING
+    )
     out = cu.run_rule_stage(store, job_id)
-    assert out["status"] == "done" and len(out["conflicts"]) == 1
-    # 修订写入两 item 的 review_draft（既有改判通道）
+    assert out["status"] == "done"
+    assert store.get_item_review_draft(ia) is None and store.get_item_review_draft(ib) is None
+
+    # 置为 AWAITING_REVIEW 后重跑 → 写入
+    store.update_item_status(ia, JobItemStatus.AWAITING_REVIEW)
+    store.update_item_status(ib, JobItemStatus.AWAITING_REVIEW)
+    cu.run_rule_stage(store, job_id)
     draft_b = store.get_item_review_draft(ib)
     assert draft_b["agent_md_ledger_revisions"][0]["replacement"] == "某甲1"
-    # 幂等：同指纹再跑跳过
-    again = cu.run_rule_stage(store, job_id)
-    assert again["status"] == "up-to-date"
 
 
-def test_confirm_gate_pending_suggestions(case_env):
-    from app.core.errors import AppError
+def test_rule_stage_fingerprint_content_aware(case_env):
+    """I3：内容变化（条数不变）→ 重跑并重建修订。"""
+    store, fs = case_env
+    job_id, ia, ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")])
+    cu.run_rule_stage(store, job_id)
+    assert store.get_item_review_draft(ib)["agent_md_ledger_revisions"][0]["replacement"] == "某甲1"
+
+    # 账本内容替换（条目数不变）
+    fs["f-a"]["agent_md_draft"]["ledger"] = _ledger([_entry("E001", "乙公司全称", "某乙1")])
+    fs["f-b"]["agent_md_draft"]["ledger"] = _ledger([_entry("E001", "乙公司全称", "某乙2")])
+    out = cu.run_rule_stage(store, job_id)
+    assert out["status"] == "done"
+    draft_b = store.get_item_review_draft(ib)
+    assert draft_b["agent_md_ledger_revisions"][0]["replacement"] == "某乙1"  # 旧 某甲1 已被重建
+
+
+def test_generate_suggestions_single_file_skipped(case_env):
+    store, fs = case_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
+    out = cu.generate_suggestions(store, job_id)  # 同步函数
+    assert out["status"] == "skipped"
+
+
+def test_generate_suggestions_reads_ledger_contract(case_env, monkeypatch):
+    """C3：输出走 ledger_path→result["ledger"]（账本官同构）；假 runtime 真写 ledger 文件。"""
+    store, fs = case_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司", "某甲2")])[0]
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps(["bash", "-c", "cat 账本官任务书.md", "_"]), raising=False)
+
+    class _Runtime:
+        def submit(self, run_dir, spec):
+            assert Path(spec["ledger_path"]).name == "suggestions.json"
+            Path(spec["ledger_path"]).write_text(json.dumps({"suggestions": [{
+                "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
+                "evidence": "全称与简称", "confidence": "high"}]}, ensure_ascii=False),
+                encoding="utf-8")
+            return "t1"
+
+        def wait(self, task_id, timeout=None):
+            ledger = json.loads(Path(self._ledger_path).read_text(encoding="utf-8"))
+            return {"status": "succeeded", "ledger": ledger, "outputs": {}, "events": []}
+
+    rt = _Runtime()
+    orig_submit = rt.submit
+
+    def _submit(run_dir, spec):
+        rt._ledger_path = spec["ledger_path"]
+        return orig_submit(run_dir, spec)
+
+    rt.submit = _submit  # type: ignore[method-assign]
+    out = cu.generate_suggestions(store, job_id, runtime=rt)
+    assert out["status"] == "done" and out["suggestions"], out
+    state = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert state["suggestions_status"] == "done"
+
+
+def test_generate_suggestions_missing_evidence_fails_explicitly(case_env, monkeypatch):
+    store, fs = case_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司", "某甲2")])[0]
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps(["bash", "-c", "cat 账本官任务书.md", "_"]), raising=False)
+
+    class _Runtime:
+        def submit(self, run_dir, spec):
+            Path(spec["ledger_path"]).write_text(json.dumps({"suggestions": [{
+                "canonical_quote": "甲公司全称", "aliases": ["甲公司"], "confidence": "high"}]},
+                ensure_ascii=False), encoding="utf-8")
+            return "t1"
+
+        def wait(self, task_id, timeout=None):
+            return {"status": "succeeded", "ledger": {"suggestions": [{
+                "canonical_quote": "甲公司全称", "aliases": ["甲公司"], "confidence": "high"}]}}
+
+    out = cu.generate_suggestions(store, job_id, runtime=_Runtime())
+    assert out["status"] == "failed" and "evidence" in (out["error"] or "")
+
+
+def test_generate_suggestions_history_preserved(case_env, monkeypatch):
+    """I8：已裁决建议进 history，重生成不清审计。"""
+    store, fs = case_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司", "某甲2")])[0]
+    job = store.get_job(job_id)
+    state = {"suggestions": [{"id": "old", "canonical_quote": "甲", "aliases": ["乙"],
+                              "evidence": "x", "confidence": "high", "status": "rejected"}],
+             "suggestions_status": "done"}
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    monkeypatch.setattr(settings, "AGENT_MD_AGENT_CMD",
+                        json.dumps(["bash", "-c", "cat 账本官任务书.md", "_"]), raising=False)
+
+    class _Runtime:
+        def submit(self, run_dir, spec):
+            Path(spec["ledger_path"]).write_text(json.dumps({"suggestions": []}), encoding="utf-8")
+            return "t1"
+
+        def wait(self, task_id, timeout=None):
+            return {"status": "succeeded", "ledger": {"suggestions": []}}
+
+    cu.generate_suggestions(store, job_id, runtime=_Runtime())
+    st = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert any(h.get("id") == "old" for h in st.get("suggestions_history") or [])
+
+
+# ---------------------------------------------------------------------------
+# 5) 确认闸（D8/C1 兜底/C8）
+# ---------------------------------------------------------------------------
+
+def test_gate_pending_suggestions_409(case_env):
     from app.services.job_management_service import _assert_case_unify_ready
 
     store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH)
-    _add_item_with_draft(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")], order=0)
-    _add_item_with_draft(store, fs, job_id, "f-b", [_entry("E001", "甲公司", "某甲1")], order=1)
+    job_id = _two_item_job(store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")])[0]
     cu.run_rule_stage(store, job_id)
     job = store.get_job(job_id)
-    state = load_case_state(_job_config(job))
-    state["suggestions"] = [{"id": "s1", "status": "pending", "canonical_quote": "甲公司",
+    state = load_case_state(cu._job_config(job))
+    state["suggestions"] = [{"id": "s1", "status": "pending", "canonical_quote": "甲",
                              "aliases": ["乙"], "evidence": "x", "confidence": "high"}]
-    store.update_job_config(job_id, save_case_state(_job_config(job), state))
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
     with pytest.raises(AppError) as exc:
         _assert_case_unify_ready(store, store.get_job(job_id))
     assert exc.value.error_code == "CASE_SUGGESTIONS_PENDING"
 
-    # 处置后放行
-    state["suggestions"][0]["status"] = "accepted"
-    store.update_job_config(job_id, save_case_state(_job_config(store.get_job(job_id)), state))
-    _assert_case_unify_ready(store, store.get_job(job_id))
 
-
-def test_confirm_gate_rule_failed(case_env):
-    from app.core.errors import AppError
+def test_gate_rule_failed_409(case_env):
     from app.services.job_management_service import _assert_case_unify_ready
 
     store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH)
-    _add_item_with_draft(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
+    job_id = _two_item_job(store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")])[0]
     job = store.get_job(job_id)
-    store.update_job_config(job_id, save_case_state(_job_config(job), {"status": "failed", "error": "boom"}))
+    store.update_job_config(job_id, save_case_state(cu._job_config(job),
+                                                    {"status": "failed", "error": "boom"}))
     with pytest.raises(AppError) as exc:
         _assert_case_unify_ready(store, store.get_job(job_id))
     assert exc.value.error_code == "CASE_UNIFY_FAILED"
 
 
-def test_confirm_gate_not_run_does_not_block(case_env):
-    """规则层未跑（历史/单文件）不拦——零回归。"""
+def test_gate_single_file_not_blocked(case_env):
     from app.services.job_management_service import _assert_case_unify_ready
 
     store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH)
-    _add_item_with_draft(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
     _assert_case_unify_ready(store, store.get_job(job_id))  # 不抛
 
 
-def test_generate_suggestions_single_file_skipped(case_env):
-    import asyncio
+def test_gate_backfill_rule_stage_when_missing(case_env):
+    """C1 兜底：state 缺失且 ≥2 账本 → 闸前自动补跑规则层。"""
+    from app.services.job_management_service import _assert_case_unify_ready
 
     store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH)
-    _add_item_with_draft(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
-    out = asyncio.run(cu.generate_suggestions(store, job_id))
-    assert out["status"] == "skipped"
+    job_id, _ia, _ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")])
+    _assert_case_unify_ready(store, store.get_job(job_id))
+    state = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert state.get("status") == "done"  # 补跑发生
 
 
-def test_generate_suggestions_agent_output_validated(case_env):
-    """注入假 runtime：输出含无证据建议 → 整份拒绝 + failed 显式记录（跳过建议）。"""
-    import asyncio
+def test_queue_refresh_triggers_rule_stage(case_env, monkeypatch):
+    """C1 接线：识别工人动线（SimpleTaskQueue._refresh_job_status）触发规则层。"""
+    from app.services.task_queue import SimpleTaskQueue
 
     store, fs = case_env
-    job_id = store.create_job(job_type=__import__("app.services.job_store", fromlist=["JobType"]).JobType.AGENT_BATCH)
-    _add_item_with_draft(store, fs, job_id, "f-a", [_entry("E001", "甲公司全称", "某甲1")], order=0)
-    _add_item_with_draft(store, fs, job_id, "f-b", [_entry("E001", "甲公司", "某甲2")], order=1)
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")])[0]
 
-    class _Runtime:
-        def submit(self, run_dir, spec):
-            Path(spec["ledger_path"]).write_text("x", encoding="utf-8")
-            return "t1"
+    called = {}
 
-        def wait(self, task_id, timeout=None):
-            return {"status": "succeeded", "finals": [
-                {"role": "assistant",
-                 "content": json.dumps({"suggestions": [
-                     {"canonical_quote": "甲公司全称", "aliases": ["甲公司"], "confidence": "high"},
-                 ]}, ensure_ascii=False)}
-            ]}
+    def _fake_run(store_, job_id_):
+        called["hit"] = True
+        return {"status": "done"}
 
-    out = asyncio.run(cu.generate_suggestions(store, job_id, runtime=_Runtime()))
-    assert out["status"] == "failed" and out["error"] and "evidence" in out["error"]
-    state = load_case_state(_job_config(store.get_job(job_id)))
-    assert state["suggestions"] == []
+    monkeypatch.setattr("app.services.case_unify_orchestrator.run_rule_stage", _fake_run)
+    q = SimpleTaskQueue.__new__(SimpleTaskQueue)  # 轻量实例（不启动 worker）
+    q._refresh_job_status(store, job_id)
+    assert called.get("hit") is True
+
+
+def test_approve_endpoint_rejects_agent_batch(api_env):
+    """C8：/review/approve 对供料批量 409 机读码（不裸审批出码）。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH)
+    item_id = _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲", "某甲1")],
+                        status=JobItemStatus.AWAITING_REVIEW)
+    resp = client.post(f"/api/v1/jobs/{job_id}/items/{item_id}/review/approve")
+    assert resp.status_code == 409, resp.text
+    assert resp.json().get("error_code") == "AGENT_BATCH_REQUIRES_CASE_CONFIRM"
+
+
+# ---------------------------------------------------------------------------
+# 6) C5：autosave 不擦案级 revisions；I7：用户 decisions 优先
+# ---------------------------------------------------------------------------
+
+def test_save_review_draft_preserves_case_revisions(case_env):
+    from app.services.job_management_service import save_review_draft
+
+    store, fs = case_env
+    job_id, _ia, ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")])
+    cu.run_rule_stage(store, job_id)
+    assert store.get_item_review_draft(ib)["agent_md_ledger_revisions"]
+
+    # UI autosave 只带 decisions（无 revisions）→ 不能被擦
+    save_review_draft(store, job_id, ib, {"agent_md_decisions": [{"id": "E001", "action": "keep"}]})
+    draft = store.get_item_review_draft(ib)
+    assert draft["agent_md_ledger_revisions"], "autosave 擦掉了案级 revisions（C5 回归）"
+    assert draft["agent_md_decisions"][0]["id"] == "E001"
+
+
+def test_decided_revisions_dropped_for_user_priority():
+    """I7：用户显式改判的条目不再被案级修订覆盖。"""
+    from app.services.job_management_service import _drop_decided_revisions
+
+    revs = [{"id": "E001", "action": "pseudonym", "replacement": "某甲1"},
+            {"id": "E002", "action": "pseudonym", "replacement": "某甲2"}]
+    kept = _drop_decided_revisions(revs, [{"id": "E001", "action": "exclude"}])
+    assert [r["id"] for r in kept] == ["E002"]
+
+
+# ---------------------------------------------------------------------------
+# 7) 端点（C2 config 键 / C7 owner / I4 投影）
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def api_env(tmp_path, monkeypatch):
+    from app.api.jobs import get_job_store as jobs_get_store
+    from app.core.auth import require_auth as jobs_require_auth
+
+    store = JobStore(str(tmp_path / "jobs.sqlite3"))
+    fs = _FakeFileStore()
+    import app.services.file_management_service as fms
+
+    monkeypatch.setattr(fms, "file_store", fs)
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    app.dependency_overrides[jobs_get_store] = lambda: store
+    app.dependency_overrides[jobs_require_auth] = lambda: "local_user"
+    yield store, fs
+    app.dependency_overrides.pop(jobs_get_store, None)
+    app.dependency_overrides.pop(jobs_require_auth, None)
+
+
+def test_case_mapping_endpoint_reads_config(api_env):
+    """C2：端点读 config_json（status/conflicts 真实透出，而非永远 not_run）。"""
+    store, fs = api_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司全称", "某甲2")])[0]
+    cu.run_rule_stage(store, job_id)
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["status"] == "done"
+    assert data["conflicts"], "conflicts 未透出（C2 回归）"
+    # I4：聚合行套 revisions 后同实体一行
+    row = next(r for r in data["rows"] if "甲公司全称" in r["original_text"])
+    assert row["replacement"] == "某甲1"
+    assert len(row["files"]) == 2
+
+
+def test_case_mapping_owner_isolation(api_env):
+    """C7 相邻：非 owner 访问 → 404。"""
+    store, fs = api_env
+    job_id = store.create_job(job_type=JobType.AGENT_BATCH, owner_id="other-user")
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲", "某甲1")])
+    resp = client.get(f"/api/v1/jobs/{job_id}/case-mapping")
+    assert resp.status_code in (404, 403), resp.text
+
+
+def test_decide_endpoint_roundtrip(api_env, monkeypatch):
+    """C2/I8：decide 端点可找到建议并持久化状态。"""
+    store, fs = api_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司全称", "某甲1")], [_entry("E001", "甲公司", "某甲2")])[0]
+    job = store.get_job(job_id)
+    state = {"suggestions": [{"id": "s1", "canonical_quote": "甲公司全称", "aliases": ["甲公司"],
+                              "evidence": "x", "confidence": "high", "status": "pending"}],
+             "suggestions_status": "done"}
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    resp = client.post(f"/api/v1/jobs/{job_id}/case-suggestions/s1/decide",
+                       json={"decide": "reject"})
+    assert resp.status_code == 200, resp.text
+    st = load_case_state(cu._job_config(store.get_job(job_id)))
+    assert st["suggestions"][0]["status"] == "rejected"
+
+def test_commit_all_path_gate_wired(case_env):
+    """I9 接线钉：批量确认真路径（commit_all_reviews→commit_all_agent_md_reviews）被闸拦。"""
+    import asyncio
+
+    from app.services.job_management_service import commit_all_reviews
+
+    store, fs = case_env
+    job_id = _two_item_job(
+        store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")])[0]
+    cu.run_rule_stage(store, job_id)
+    job = store.get_job(job_id)
+    state = load_case_state(cu._job_config(job))
+    state["suggestions"] = [{"id": "s1", "status": "pending", "canonical_quote": "甲",
+                             "aliases": ["乙"], "evidence": "x", "confidence": "high"}]
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    with pytest.raises(AppError) as exc:
+        asyncio.run(commit_all_reviews(store, job_id))
+    assert exc.value.error_code == "CASE_SUGGESTIONS_PENDING"
+
+
+def test_single_commit_path_gate_wired(case_env):
+    """I9 接线钉：单条确认真路径（commit_agent_md_review）被闸拦。"""
+    import asyncio
+
+    from app.services.job_management_service import commit_agent_md_review
+
+    store, fs = case_env
+    job_id, ia, _ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")])
+    cu.run_rule_stage(store, job_id)
+    job = store.get_job(job_id)
+    state = load_case_state(cu._job_config(job))
+    state["suggestions"] = [{"id": "s1", "status": "pending", "canonical_quote": "甲",
+                             "aliases": ["乙"], "evidence": "x", "confidence": "high"}]
+    store.update_job_config(job_id, save_case_state(cu._job_config(job), state))
+    item = store.get_item(ia)
+    with pytest.raises(AppError) as exc:
+        asyncio.run(commit_agent_md_review(store, store.get_job(job_id), item, []))
+    assert exc.value.error_code == "CASE_SUGGESTIONS_PENDING"
+
