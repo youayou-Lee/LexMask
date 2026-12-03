@@ -6,6 +6,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Issue#385/390: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
+# 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
+# node 走 node:22-slim 多阶段拷贝（debian 仓库 nodejs 20 致 dsh 静默失效，#390；
+# nodejs.org tarball 在 CI 构建容器不可达）。
+# Issue#396: 本块刻意置于 apt/pip 层之前、`COPY . .` 之前——源文件改动不再击穿
+# apt+pip 层缓存（dsh 安装与源码无关，node:22-slim 由 buildx 自动拉取）。
+COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
+ && dsh --version
+
 # Runtime dependencies for the lightweight API image.
 # LibreOffice is baked in (full dpkg install). History: Issue#217 recorded a
 # ~12.4GB RSS peak during dpkg unpack and switched to mounting the HOST's
@@ -21,6 +33,8 @@ WORKDIR /app
 ARG APT_MIRROR=mirrors.aliyun.com
 RUN set -eux; \
     if [ -n "$APT_MIRROR" ]; then sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; fi; \
+    # Issue#399：apt 加超时+重试——防 runner 网络抖动时单点挂死（#338/#398 事故）。
+    echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' > /etc/apt/apt.conf.d/99-timeout; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         libgl1 libglib2.0-0 libxinerama1 libpng16-16t64 libreoffice-writer-nogui; \
@@ -40,19 +54,10 @@ COPY requirements-ci.txt .
 # pypi mirror was also observed returning 403 on package GETs on 2026-10-31).
 # Pass --build-arg PIP_INDEX_URL=https://pypi.org/simple to restore the stock index.
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
-RUN pip install --index-url "$PIP_INDEX_URL" -r requirements-ci.txt
+# Issue#399：pip 加超时+重试——防源站慢/抖动时单点挂死（#398 事故 pip 卡 90min）。
+RUN pip install --index-url "$PIP_INDEX_URL" --timeout 30 --retries 3 -r requirements-ci.txt
 
 COPY . .
-
-# Issue#385/390: node 22 + dsh（@deepseek-ai/dsh，供料 skill 引擎账本官 harness）。
-# 首次 `dsh headless` 自动从 shipped 模板建默认 profile；LLM 凭据走 DEEPSEEK_API_KEY。
-# node 走 node:22-slim 多阶段拷贝（debian 仓库 nodejs 20 致 dsh 静默失效，#390；
-# nodejs.org tarball 在 CI 构建容器不可达）。
-COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
- && npm install -g --registry=https://registry.npmmirror.com @deepseek-ai/dsh@0.2.1-rc.2 \
- && dsh --version
 
 RUN mkdir -p /app/data /app/uploads /app/outputs
 

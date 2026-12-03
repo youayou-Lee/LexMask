@@ -35,7 +35,9 @@ def save_json(path: str, data: Any) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    tmp_path = f"{path}.tmp"
+    # Issue#396：tmp 文件名带 pid——pytest-xdist 多 worker 同时 import 模块级
+    # _persist_pipelines() 时不再竞争同一个 .tmp 文件（收集期 FileNotFoundError）。
+    tmp_path = f"{path}.{os.getpid()}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(to_jsonable(data), f, ensure_ascii=False, indent=2)
         f.flush()
@@ -50,7 +52,7 @@ async def save_json_async(path: str, data: Any) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    tmp_path = f"{path}.tmp"
+    tmp_path = f"{path}.{os.getpid()}.tmp"
     content = json.dumps(to_jsonable(data), ensure_ascii=False, indent=2)
     async with aiofiles.open(tmp_path, "w", encoding="utf-8") as f:
         await f.write(content)

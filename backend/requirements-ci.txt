@@ -61,6 +61,8 @@ python-dotenv>=1.2.2
 pytest>=9.0.3
 # tests/ 的 async 用例依赖 pytest-asyncio（CI 的 backend job 与本地共用此清单）
 pytest-asyncio>=0.26.0
+# Issue#396：CI 并行跑测试用（ci.yml backend job 里 pytest -n 4），backend job 提速第二轮
+pytest-xdist>=3.6
 
 # eval/gt GT 预标引擎（Issue#56）：转录客户端/探针使用 requests
 requests>=2.31.0
