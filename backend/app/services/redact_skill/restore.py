@@ -37,17 +37,42 @@ class RestoreError(Exception):
     """离线还原输入不可用（信息已逐条点名，不带原文值）。"""
 
 
+def _parse_occurrences(occ: object) -> list[tuple[int, int]] | None:
+    """occurrences 字段 → [(start, end)]；形状非法返回 None（调用方判 provenance 失效）。"""
+    if not isinstance(occ, list) or not occ:
+        return None
+    spans: list[tuple[int, int]] = []
+    for pair in occ:
+        if (
+            not isinstance(pair, (list, tuple))
+            or len(pair) != 2
+            or any(isinstance(v, bool) or not isinstance(v, int) for v in pair)
+            or pair[0] < 0
+            or pair[0] >= pair[1]
+        ):
+            return None
+        spans.append((int(pair[0]), int(pair[1])))
+    return spans
+
+
 def load_pairs(source_text: str) -> tuple[list[dict], dict]:
     """映射表/账本 JSON 文本 → 逆替换对列表 + 元数据。
 
     两种输入形状（按顶层键判别）：
       * 映射表 v2 ``{engine, spec_version, items:[{id, original_text, replacement,
-        action, excluded}]}``（产品 commit 产物 ``_映射表_*.json``）；
+        action, excluded, occurrences?}]}``（产品 commit 产物 ``_映射表_*.json``；
+        Issue#402 起非保留条目可带 ``occurrences``、顶层带 ``md_sha256``）；
       * 账本 ``{ledger_version, spec_version, entries:[{id, quote, replacement,
         action}]}``（skill 离线跑的 ``ledger.json`` / ``ledger.confirmed.json``）。
 
     keep 条目（excluded / action=keep）未替换，无需还原，跳过；非保留条目缺
     original/replacement 是 schema 违例 → :class:`RestoreError` 显式报错。
+
+    Issue#402 provenance：声明面 = 顶层 ``md_sha256`` 或任一非保留条目带
+    ``occurrences``；声明了就必须全量合法（sha 在场 + 每个非保留条目带合法
+    occurrences + 全局无重叠），否则 ``provenance_valid=False``——还原整卷回退
+    值级 safe 并披露，绝不半信半疑部分回放。meta 携带
+    ``{md_sha256, provenance_expected, provenance_valid, spans}``。
     """
     try:
         raw = json.loads(source_text)
@@ -60,9 +85,15 @@ def load_pairs(source_text: str) -> tuple[list[dict], dict]:
             f"映射表/账本顶层必须是对象（得到 {type(raw).__name__}）"
         )
     spec_version = raw.get("spec_version")
+    raw_sha = raw.get("md_sha256")
+    sha_ok = isinstance(raw_sha, str) and raw_sha.strip() != ""
     meta = {
         "engine": str(raw.get("engine") or "skill"),
         "spec_version": spec_version.strip() if isinstance(spec_version, str) else "",
+        "md_sha256": raw_sha.strip() if sha_ok else "",
+        "provenance_expected": False,
+        "provenance_valid": False,
+        "spans": [],
     }
     if isinstance(raw.get("items"), list):
         items, original_key = raw["items"], "original_text"
@@ -96,7 +127,41 @@ def load_pairs(source_text: str) -> tuple[list[dict], dict]:
             "original": original,
             "replacement": replacement,
             "action": action,
+            "occurrences": _parse_occurrences(item.get("occurrences")),
         })
+
+    # Issue#402 provenance 完整性裁决（声明了就必须全量合法）
+    declared = sha_ok or any(p["occurrences"] is not None for p in pairs)
+    if declared:
+        meta["provenance_expected"] = True
+        if not sha_ok:
+            return pairs, meta  # 缺 sha：声明了但无效，回退值级
+        flat: list[tuple[int, int, str, str]] = []
+        for p in pairs:
+            occ = p["occurrences"]
+            if occ is None:
+                return pairs, meta  # 部分条目缺 occurrences：无效，回退值级
+            for s, e in occ:
+                flat.append((s, e, p["original"], p["replacement"]))
+        flat.sort(key=lambda x: (x[0], x[1]))
+        deduped: list[tuple[int, int, str, str]] = []
+        ok = True
+        for s, e, o, r in flat:
+            prev = deduped[-1] if deduped else None
+            if prev is not None and (s, e) == (prev[0], prev[1]):
+                # 同 quote 多条目声明去重；原文/替换值不一致 = 表内矛盾（门⑥ Important#3）
+                if (o, r) != (prev[2], prev[3]):
+                    ok = False
+                    break
+                continue
+            if prev is not None and s < prev[1]:
+                ok = False
+                break  # span 重叠 = 表内矛盾，绝不部分回放
+            deduped.append((s, e, o, r))
+        # 注：与 restore_service._load_mapping 的四道裁决同构双实现，修订须同步改两处
+        if ok:
+            meta["provenance_valid"] = True
+            meta["spans"] = deduped
     return pairs, meta
 
 
@@ -112,11 +177,40 @@ def restore_redacted(redacted_text: str, doc: object) -> dict:
     ``zero_hit_ids`` 点名继续。
     """
     if isinstance(doc, str):
-        pairs, _meta = load_pairs(doc)
+        pairs, meta = load_pairs(doc)
     elif isinstance(doc, dict):
-        pairs, _meta = load_pairs(json.dumps(doc, ensure_ascii=False))
+        pairs, meta = load_pairs(json.dumps(doc, ensure_ascii=False))
     else:
         raise RestoreError("映射表/账本文档必须是 dict 或 JSON 文本")
+
+    # ⓪ Issue#402 span 回放优先路径：provenance 完整时逐 span 内容校验（该处文本
+    # == 该条目 replacement）全过才按位回放——一对多在 span 粒度消失（每 span 唯一
+    # 条目），零猜测精确还原；任一失配/声明无效 → 整卷回退下方值级 safe 并披露。
+    fallback_reason: str | None = None
+    if meta.get("provenance_expected"):
+        if not meta.get("provenance_valid"):
+            fallback_reason = "provenance_invalid"
+        else:
+            spans = meta["spans"]
+            if spans and all(redacted_text[s:e] == r for s, e, _o, r in spans):
+                out: list[str] = []
+                prev = 0
+                mask_hits = sum(1 for s, e, _o, r in spans if "*" in r)
+                for s, e, original, _r in spans:
+                    out.append(redacted_text[prev:s])
+                    out.append(original)
+                    prev = e
+                out.append(redacted_text[prev:])
+                return {
+                    "restored_md": "".join(out),
+                    "restored_count": len(spans),
+                    "ambiguous": [],
+                    "zero_hit_ids": [],
+                    "mask_restored_count": mask_hits,
+                    "spans_used": len(spans),
+                    "fallback_reason": None,
+                }
+            fallback_reason = "span_mismatch"
 
     live = [p for p in pairs if p["replacement"] != p["original"]]
     # 撞替换值检测：同 replacement 不同 original → 歧义，整组放弃（不猜）
@@ -190,6 +284,9 @@ def restore_redacted(redacted_text: str, doc: object) -> dict:
         # 同形态打码串，字面还原会把原生串一并改写（仅凭脱敏 md+账本不可区分）。
         # 该计数供 CLI/报告提示人工核对，不得默认「逐字节=原文」。
         "mask_restored_count": mask_hits,
+        # Issue#402：span 路径未走成时的机读回退原因（值级路径结果仍完整返回）
+        "spans_used": 0,
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -234,6 +331,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         for rep in report["ambiguous"]:
             print(f"  ⚠ 替换值 {rep!r} 对应多条不同原文，无法唯一归位——该处保留原样，请人工核对")
+        if report.get("fallback_reason"):
+            print(
+                f"  ⚠ provenance 回退（{report['fallback_reason']}）——已按值级 safe 策略还原，"
+                "一对多处保留原样（计入 ambiguous）",
+                file=sys.stderr,
+            )
         if report.get("mask_restored_count"):
             print(
                 f"  ⚠ 星号打码值已按字面还原 {report['mask_restored_count']} 处：若脱敏前的文档中"

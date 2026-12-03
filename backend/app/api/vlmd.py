@@ -49,6 +49,11 @@ class RestoreResponse(BaseModel):
     # Issue#375 engine 数据位：v2 映射表带引擎名（如 "skill"），旧格式=None。
     # 前端按引擎给不同承诺（skill=全可逆；local=仅化名可逆），文案在前端子任务落。
     engine: str | None = None
+    # Issue#402：span 回放处数与回退原因（None/0 = 未声明 provenance 或历史映射表）。
+    # 与一键还原（agent-md）/restore_md.py 报告同一机读披露契约——回退在此通道可见，
+    # 不静默（验收方案 ①5 硬约束）。
+    spans_used: int | None = None
+    fallback_reason: str | None = None
 
 
 @router.post("/vlmd/restore", response_model=RestoreResponse)
@@ -80,4 +85,6 @@ async def restore_text(body: RestoreBody, owner_id: str = Depends(require_auth))
         hits=result.hits,
         parse_warnings=parse_warnings,
         engine=engine,
+        spans_used=result.spans_used,
+        fallback_reason=result.fallback_reason,
     )

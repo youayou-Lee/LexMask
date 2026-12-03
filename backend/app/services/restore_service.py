@@ -65,6 +65,14 @@ class MappingEntry:
 class Mapping:
     entries: dict[str, MappingEntry] = field(default_factory=dict)
     parse_warnings: list[str] = field(default_factory=list)
+    # Issue#402 逐出现 provenance：脱敏 md 坐标系 span 表（(start, end, original, replacement)）。
+    # provenance_expected=文档声明了 provenance（md_sha256 或任一 occurrences）；
+    # provenance_valid=完整性/形状/无重叠校验全过。声明了但校验不过 → 还原走值级
+    # safe 路径并披露 fallback_reason="provenance_invalid"（绝不半信半疑部分回放）。
+    spans: list = field(default_factory=list)
+    provenance_expected: bool = False
+    provenance_valid: bool = False
+    md_sha256: str = ""
 
 
 @dataclass
@@ -73,8 +81,10 @@ class RestoreResult:
     restored_count: int = 0
     ambiguous: list = field(default_factory=list)  # [{key, candidates, reason?}]
     unknown: list[str] = field(default_factory=list)
-    hits: dict = field(default_factory=dict)  # {placeholder, pseudonym, generalized, skipped_boundary}
+    hits: dict = field(default_factory=dict)  # {placeholder, pseudonym, generalized, skipped_boundary, spans}
     used_first: list[str] = field(default_factory=list)  # policy=first 时取首条还原的 key(评审 I3)
+    spans_used: int = 0  # Issue#402：span 回放处数（0=未走 span 路径）
+    fallback_reason: str | None = None  # span/provenance 失败回退值级路径时的机读原因
 
 
 def normalize_mapping(raw: object) -> Mapping:
@@ -195,6 +205,7 @@ def _load_mapping(source: "str | object") -> "tuple[Mapping, dict]":
         raise MappingError("映射表 v2 缺 items 数组——请重新出稿获取 v2 映射表")
 
     mapping = Mapping()
+    live: list[tuple[str, str, str, object]] = []  # (eid, original, replacement, occurrences 原始值)
     for idx, item in enumerate(items):
         eid = str(item.get("id") or f"items[{idx}]") if isinstance(item, dict) else f"items[{idx}]"
         if not isinstance(item, dict):
@@ -212,6 +223,7 @@ def _load_mapping(source: "str | object") -> "tuple[Mapping, dict]":
             raise MappingError(
                 f"映射表条目 {eid} 缺非空 replacement（非保留条目必须带替换值）——请重新出稿"
             )
+        live.append((eid, original, replacement, item.get("occurrences")))
         entry = mapping.entries.get(replacement)
         if entry is None:
             mapping.entries[replacement] = MappingEntry(
@@ -220,6 +232,65 @@ def _load_mapping(source: "str | object") -> "tuple[Mapping, dict]":
             )
         elif original not in entry.texts:
             entry.texts.append(original)  # 撞替换值：合并候选，绝不覆盖丢原文
+
+    # Issue#402 provenance 解析（可选字段，历史映射表零影响）：
+    # 声明面 = 顶层 md_sha256 或任一非保留条目带 occurrences；声明了就必须**全量
+    # 合法**（sha 在场 + 每个非保留条目带非空合法 occurrences + 全局无重叠），
+    # 否则 provenance_valid=False——还原整卷回退值级 safe 并披露，绝不部分回放。
+    raw_sha = raw.get("md_sha256")
+    sha_ok = isinstance(raw_sha, str) and raw_sha.strip() != ""
+    declared = sha_ok or any(occ is not None for _, _, _, occ in live)
+    if declared:
+        mapping.provenance_expected = True
+        if not sha_ok:
+            mapping.parse_warnings.append("provenance 不完整（缺 md_sha256）——回退值级还原")
+        else:
+            flat: list[tuple[int, int, str, str]] = []
+            shape_ok = True
+            for _eid, original, replacement, occ in live:
+                if not isinstance(occ, list) or not occ:
+                    shape_ok = False
+                    break
+                for pair in occ:
+                    if (
+                        not isinstance(pair, (list, tuple))
+                        or len(pair) != 2
+                        or any(isinstance(v, bool) or not isinstance(v, int) for v in pair)
+                        or pair[0] < 0
+                        or pair[0] >= pair[1]
+                    ):
+                        shape_ok = False
+                        break
+                    flat.append((int(pair[0]), int(pair[1]), original, replacement))
+                if not shape_ok:
+                    break
+            if not shape_ok:
+                mapping.parse_warnings.append("provenance 形状非法（occurrences 缺失/越界）——回退值级还原")
+            else:
+                flat.sort(key=lambda x: (x[0], x[1]))
+                deduped: list[tuple[int, int, str, str]] = []
+                for s, e, o, r in flat:
+                    prev = deduped[-1] if deduped else None
+                    if prev is not None and (s, e) == (prev[0], prev[1]):
+                        # 同 quote 多条目声明（同值）：同一 span 去重；但原文/替换值
+                        # 不一致 = 表内矛盾（门⑥ Important#3）——声明面自身打架，
+                        # 属「不猜」铁律覆盖面，整表回退绝不静默仲裁
+                        if (o, r) != (prev[2], prev[3]):
+                            shape_ok = False
+                            break
+                        continue
+                    if prev is not None and s < prev[1]:
+                        shape_ok = False
+                        break  # span 重叠 = 表内矛盾，绝不部分回放
+                    deduped.append((s, e, o, r))
+                if shape_ok:
+                    mapping.spans = deduped
+                    mapping.provenance_valid = True
+                    mapping.md_sha256 = raw_sha.strip()
+                else:
+                    mapping.parse_warnings.append("provenance span 重叠/矛盾——回退值级还原")
+                # 注：本四道裁决与 redact_skill/restore.load_pairs（离线 CLI）同构双实现
+                # （stdlib 独立约束），修订裁决时两处必须同步改（两侧各有测试双钉）。
     spec_version = raw.get("spec_version")
     meta = {
         "engine": engine.strip(),
@@ -268,7 +339,33 @@ def restore(text: str, mapping: Mapping, policy: str = "safe") -> RestoreResult:
         # 空文本原样;空映射时把可见占位符报为 unknown(安全信号)
         if text and not mapping.entries:
             result.unknown = sorted(set(PLACEHOLDER_RE.findall(text)))
+        if mapping.provenance_expected and not mapping.provenance_valid:
+            result.fallback_reason = "provenance_invalid"
         return result
+
+    # ⓪ Issue#402 span 回放优先路径：映射表带完整 provenance 时，逐 span 内容校验
+    # （text[start:end] == 该条目 replacement）全过才按位回放——一对多（同化名不同
+    # 原文）在 span 粒度消失（每 span 唯一条目），零猜测精确还原。任一失配 → 整卷
+    # 回退下方值级 safe 路径并披露（sha 仅快门参考：失配但 span 全命中仍回放）。
+    if mapping.provenance_expected:
+        if not mapping.provenance_valid:
+            result.fallback_reason = "provenance_invalid"
+        elif mapping.spans:
+            mismatched = sum(1 for s, e, _o, r in mapping.spans if text[s:e] != r)
+            if mismatched == 0:
+                out: list[str] = []
+                prev = 0
+                for s, e, original, _r in mapping.spans:
+                    out.append(text[prev:s])
+                    out.append(original)
+                    prev = e
+                out.append(text[prev:])
+                result.restored_text = "".join(out)
+                result.restored_count = len(mapping.spans)
+                result.spans_used = len(mapping.spans)
+                result.hits = {"spans": len(mapping.spans)}
+                return result
+            result.fallback_reason = "span_mismatch"
 
     spans: list[tuple[int, int, str]] = []
     hits = {"placeholder": 0, "pseudonym": 0, "generalized": 0, "skipped_boundary": 0}

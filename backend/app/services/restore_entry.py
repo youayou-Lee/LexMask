@@ -109,6 +109,9 @@ def restore_file_record(info: dict[str, Any]) -> dict[str, Any]:
         "ambiguous": result.ambiguous,
         "unknown": result.unknown,
         "hits": result.hits,
+        # Issue#402：span 回放处数与回退原因（0/None = 未声明 provenance 或历史映射表）
+        "spans_used": result.spans_used,
+        "fallback_reason": result.fallback_reason,
         "parse_warnings": mapping.parse_warnings,
         # 冷评审披露面：星号 mask 替换值是通用形态——若脱敏**前**文档中本就印刷
         # 同形态打码串（如引用打码文书的卷），字面还原会把原生串一并改写。仅凭

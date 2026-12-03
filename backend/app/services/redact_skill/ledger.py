@@ -15,7 +15,9 @@ Issue#375 子任务 1：由私有仓 ``scripts/redact-skill/apply_ledger.py`` ve
   <stem>-脱敏.md          替换后的结构化 md（产品一）
   <stem>-映射表.md        原文→替换值对照（产品二；含 PII 仅限本地，绝不出门）
   <stem>-保留清单.md      keep 条目 + 零接触口径声明（产品三）
-  <stem>-apply-report.json  机读运行报告（条数/命中数/警告，供审计与回填）
+  <stem>-apply-report.json  机读运行报告（条数/命中数/警告/provenance，供审计与回填）；
+                            provenance = 脱敏 md 坐标系逐出现 span 表 + 成品 sha256
+                            （Issue#402，映射表 v2 内嵌 → 还原按位回放，一对多精确还原）
 
 库化用法（供 agent_runtime / restore 等复用，不 print、不 sys.exit）：
   from app.services.redact_skill.ledger import apply_ledger
@@ -27,6 +29,7 @@ CLI 用法（保留原 ``__main__`` 行为与 exit code）：
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -264,6 +267,85 @@ def apply_replacements(text: str, entries: list[dict]) -> tuple[str, list[dict]]
     return out, applied
 
 
+def _live_sorted(entries: list[dict]) -> list[dict]:
+    """与 apply_replacements 同一过滤与排序（最长引文优先）。"""
+    return sorted(
+        (e for e in entries if isinstance(e, dict) and e.get("action") in ("mask", "pseudonym")),
+        key=lambda e: len(e.get("quote") or ""),
+        reverse=True,
+    )
+
+
+def _resolve_replacement_spans(text: str, entries: list[dict]) -> list[tuple[int, int, list[str], str]]:
+    """原文坐标系的替换 span 收集（贪心最左最长，重叠时先占位者胜）。
+
+    返回 [(start, end, entry_ids, replacement)]。同一 quote 被多条目声明（校验只
+    允许同替换值的重复声明）时归属**全部**声明条目——与 str.replace 逐条顺序语义
+    一致（先到条目完成替换，后到条目 occurrences=0），provenance 对两者都给同一
+    span 集，保证映射表 v2 每个非保留条目都有 occurrences（还原侧完整性校验不误判）。
+    """
+    quotes: dict[str, tuple[list[str], str]] = {}
+    for e in _live_sorted(entries):
+        q = e.get("quote")
+        if isinstance(q, str) and q:
+            eid = str(e.get("id") or "")
+            rep = str(e.get("replacement") or "")
+            if q in quotes:
+                quotes[q][0].append(eid)
+            else:
+                quotes[q] = ([eid], rep)
+    raw: list[tuple[int, int, list[str], str]] = []
+    for q, (eids, rep) in quotes.items():
+        start = 0
+        while True:
+            i = text.find(q, start)
+            if i == -1:
+                break
+            raw.append((i, i + len(q), eids, rep))
+            start = i + len(q)
+    raw.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+    resolved: list[tuple[int, int, list[str], str]] = []
+    last_end = -1
+    for s, e, eids, rep in raw:
+        if s < last_end:
+            continue  # 与已接受 span 重叠：先占位者胜（病态重叠由对账门兜底判 None）
+        resolved.append((s, e, eids, rep))
+        last_end = e
+    return resolved
+
+
+def compute_provenance(text: str, entries: list[dict], redacted: str) -> dict | None:
+    """替换 provenance（Issue#402）：脱敏 md 坐标系的逐出现 span 表 + 成品 sha256。
+
+    对账门：按 span 表模拟出的成品必须与实际替换产物**逐字节一致**才返回
+    provenance（不一致 = 病态引文重叠等模拟外的边角，返回 None——映射表退化为
+    无 provenance，还原侧走既有值级 safe 路径，绝不带上错位的 span 表）。
+
+    返回 ``{"md_sha256": ..., "items": {entry_id: {"occurrences": [[start, end], ...]}}}``
+    或 None。坐标为 **脱敏 md 坐标系**（还原输入即脱敏 md，逐 span 内容校验用）。
+    """
+    spans = _resolve_replacement_spans(text, entries)
+    out: list[str] = []
+    prov: dict[str, list[list[int]]] = {}
+    prev = 0
+    shift = 0
+    for s, e, eids, rep in spans:
+        out.append(text[prev:s])
+        out.append(rep)
+        prev = e
+        rs = s + shift
+        for eid in eids:
+            prov.setdefault(eid, []).append([rs, rs + len(rep)])
+        shift += len(rep) - (e - s)
+    out.append(text[prev:])
+    if "".join(out) != redacted:
+        return None
+    return {
+        "md_sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+        "items": {eid: {"occurrences": occs} for eid, occs in prov.items()},
+    }
+
+
 def _render_mapping_md(data: dict, applied: list[dict]) -> str:
     """映射表（产品二）：原文→替换值对照。含 PII，仅限本地。"""
     occ = {a["id"]: a["occurrences"] for a in applied}
@@ -334,6 +416,11 @@ def apply_ledger(md_path: Path, ledger_path: Path, out_dir: Path | None = None) 
         )
 
     redacted, applied = apply_replacements(text, data["entries"])
+    provenance = compute_provenance(text, data["entries"], redacted)
+    if provenance is None:
+        warnings.append(
+            "provenance 不可用（替换模拟与产物不一致，病态引文重叠）——映射表退化为值级还原"
+        )
     stem = md_path.stem
     out_dir.mkdir(parents=True, exist_ok=True)
     out_md = out_dir / f"{stem}-脱敏.md"
@@ -355,6 +442,9 @@ def apply_ledger(md_path: Path, ledger_path: Path, out_dir: Path | None = None) 
         "keep_entries": sum(1 for e in data["entries"] if e.get("action") == "keep"),
         "warnings": warnings,
         "zero_missed_quotes": all(a["occurrences"] > 0 for a in applied) if applied else True,
+        # Issue#402 逐出现 provenance（脱敏 md 坐标系 span 表 + 成品 sha256）；
+        # None = 病态重叠等对账门未过，映射表不带 spans（还原走值级 safe 路径）
+        "provenance": provenance,
         "outputs": {
             "md": str(out_md),
             "mapping": str(out_map),

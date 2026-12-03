@@ -55,7 +55,7 @@ def resolve_timeout(pages: int) -> float:
     return _TIMEOUT_BASE_SEC + _TIMEOUT_PER_PAGE_SEC * max(0, int(pages or 0))
 
 
-def mapping_v2(ledger: dict[str, Any]) -> dict[str, Any]:
+def mapping_v2(ledger: dict[str, Any], provenance: dict[str, Any] | None = None) -> dict[str, Any]:
     """账本 → 映射表 v2 文档（Issue#375 §3）。
 
     顶层 ``{engine, spec_version, items[]}``；items 每条
@@ -66,6 +66,13 @@ def mapping_v2(ledger: dict[str, Any]) -> dict[str, Any]:
     * ``action=keep`` → ``excluded=True``、``replacement=None``（账本契约：keep 无替换值）；
     * ``page``/``note`` 审计三件套原样透传（「为什么没打」可见性，§3）；
     * 非对象条目跳过（防御，正常账本在 apply 前已过 fail-closed 校验）。
+
+    Issue#402 provenance（可选）：apply 报告的逐出现 span 表内嵌到映射表 v2——
+    非保留条目带 ``occurrences: [[start, end], ...]``（**脱敏 md 坐标系**）、顶层带
+    ``md_sha256``（成品指纹）。还原侧（restore_service）sha 快门 + 逐 span 内容
+    校验通过后按位回放 → 一对多（同化名不同原文）精确还原；无 provenance 的历史
+    映射表形状不变（零回归）。``provenance=None``（apply 对账门未过）时不内嵌，
+    文档形状与历史完全一致。
 
     落盘产物 ``_映射表_*.json`` 即本文档；``spec_version`` 沿用账本所依《脱敏规范》版本。
     """
@@ -87,7 +94,19 @@ def mapping_v2(ledger: dict[str, Any]) -> dict[str, Any]:
             "excluded": action == "keep",
         })
     spec = str(ledger.get("spec_version") or "") if isinstance(ledger, dict) else ""
-    return {"engine": ENGINE, "spec_version": spec, "items": items}
+    doc: dict[str, Any] = {"engine": ENGINE, "spec_version": spec, "items": items}
+    if isinstance(provenance, dict):
+        prov_items = provenance.get("items") if isinstance(provenance.get("items"), dict) else {}
+        for it in items:
+            if it["excluded"]:
+                continue  # keep 条目未替换，无 span
+            occ = (prov_items.get(it["id"]) or {}).get("occurrences")
+            if isinstance(occ, list) and occ:
+                it["occurrences"] = occ
+        sha = provenance.get("md_sha256")
+        if isinstance(sha, str) and sha.strip():
+            doc["md_sha256"] = sha.strip()
+    return doc
 
 
 def ledger_to_mapping(ledger: dict[str, Any]) -> list[dict[str, Any]]:
@@ -424,7 +443,11 @@ def commit_skill_ledger_item(
         md_out.write_text(
             Path(report["outputs"]["md"]).read_text(encoding="utf-8"), encoding="utf-8")
         map_out.write_text(
-            json.dumps(mapping_v2(confirmed), ensure_ascii=False, indent=2), encoding="utf-8")
+            json.dumps(
+                mapping_v2(confirmed, provenance=report.get("provenance")),
+                ensure_ascii=False, indent=2,
+            ),
+            encoding="utf-8")
         retained = {
             "retained_fields": [
                 {"text": str(e.get("quote") or ""), "type": str(e.get("type") or ""),

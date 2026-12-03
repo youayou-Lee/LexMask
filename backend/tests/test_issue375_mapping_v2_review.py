@@ -252,19 +252,28 @@ def test_commit_skill_item_mapping_json_is_v2(skill_env):
     products = _products(skill_env["output_dir"])
     assert len(products["mapping"]) == 1
     v2 = json.loads(products["mapping"][0].read_text(encoding="utf-8"))
-    assert set(v2) == {"engine", "spec_version", "items"}
+    # Issue#402 起 commit 路径内嵌 provenance（逐出现 span 表 + 成品 sha256）
+    assert set(v2) == {"engine", "spec_version", "items", "md_sha256"}
     assert v2["engine"] == "skill"
     assert v2["spec_version"] == SPEC_VERSION
+    assert v2["md_sha256"]
     by_id = {i["id"]: i for i in v2["items"]}
     assert set(by_id) == {"E001", "E002", "E003"}
     assert by_id["E001"]["replacement"] == "330102********5512"
     assert by_id["E001"]["original_text"] == "330102198804125512"
     assert by_id["E003"]["excluded"] is True and by_id["E003"]["replacement"] is None
+    base_keys = {
+        "id", "original_text", "entity_type", "action",
+        "replacement", "page", "note", "excluded",
+    }
     for item in v2["items"]:
-        assert set(item) == {
-            "id", "original_text", "entity_type", "action",
-            "replacement", "page", "note", "excluded",
-        }
+        if item["excluded"]:
+            assert set(item) == base_keys  # keep 条目未替换，无 span
+        else:
+            assert set(item) == base_keys | {"occurrences"}
+            assert item["occurrences"]
+            for s, e in item["occurrences"]:
+                assert isinstance(s, int) and isinstance(e, int) and s < e
 
 
 def test_commit_skill_item_products_contract(skill_env):
