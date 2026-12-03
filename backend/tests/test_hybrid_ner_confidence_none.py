@@ -8,10 +8,10 @@ def test_propagate_confidence_none():
 
     svc = HybridNERService.__new__(HybridNERService)
     source = Entity(
-        id="e1", text="广西防城港佳润房地产开发有限责任公司", type="INSTITUTION_NAME",
+        id="e1", text="临江晟合置业发展有限公司", type="INSTITUTION_NAME",
         start=0, end=16, page=1, confidence=None, source="has",
     )
-    text = "广西防城港佳润房地产开发有限责任公司与佳润公司签约，佳润公司又盖章。"
+    text = "临江晟合置业发展有限公司与晟合公司签约，晟合公司又盖章。"
     propagated = svc._propagate_confirmed_semantic_mentions([source], text)
     # 不崩溃即通过；confidence 回退为有限数值
     for p in propagated:
@@ -24,10 +24,10 @@ def test_propagate_confidence_zero():
 
     svc = HybridNERService.__new__(HybridNERService)
     source = Entity(
-        id="e1", text="广西防城港佳润房地产开发有限责任公司", type="INSTITUTION_NAME",
+        id="e1", text="临江晟合置业发展有限公司", type="INSTITUTION_NAME",
         start=0, end=16, page=1, confidence=0.0, source="has",
     )
-    text = "广西防城港佳润房地产开发有限责任公司与佳润公司签约，佳润公司又盖章。"
+    text = "临江晟合置业发展有限公司与晟合公司签约，晟合公司又盖章。"
     propagated = svc._propagate_confirmed_semantic_mentions([source], text)
     for p in propagated:
         assert p.confidence == 0.0

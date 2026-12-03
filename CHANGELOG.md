@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-03（Issue#406）
+
+- **fix：存量测试夹具 PII 清理——真实机构名换合成等价物（#406，#405 门⑥例行核查顺带发现）**——preview 存量两文件（#308/#332 时代夹具）含真实案卷真实机构名（全称×2/简称×2，违反铁律 1）：`test_hybrid_ner_confidence_none.py` + `test_issue308_box_quality_pass.py` 全部替换为合成等价物（同形态地区+字号+行业+组织结构，NER/框质量判据零依赖具体字面），两文件 55 例绿、零残值、全量零回归。
+
+
 ## 2026-12-03（Issue#402）
 
 - **fix：还原一对多零还原——逐出现 provenance 位置回放 + 边界误伤同修（#402，复现卷实测 101 处机构化名 100% 残留）**——根因链=skill「同相化名」约定（全称+简称共值）× 映射表 v2 按值合并（#392）× restore safe「一对多不猜」⇒ 化名整体零还原；修复=apply_ledger 落盘逐出现 provenance（脱敏 md 坐标系 span 表 + 成品 md_sha256，对账门：模拟≠产物则 provenance 缺席退化为值级形状），映射表 v2 内嵌 `items[].occurrences`+顶层 `md_sha256`（历史表形状零回归），restore 新增 span 回放优先路径（逐 span 内容校验全过才按位回放——一对多在 span 粒度消失，每 span 唯一条目；sha 仅快门参考、失配但全命中仍回放；任一失配/声明残缺 → 整卷回退值级 safe 并披露 `fallback_reason`/`spans_used`，绝不部分回放）；digit-ended 边界误伤（化名后接「代/清」被防吞吃判据跳过并误报 unknown）由位置回放自然消除。**复现卷 E2E：132 span（31 mask+101 化名）逐字节=原文、ambiguous 98→0；真实旧映射表行为对齐 oracle 逐位一致（5 keys/98 occ/非回退语义）**。三口径等价：一键还原（restore_entry 透传新字段）/上传式 restore/`backend/scripts/restore_md.py`（升 v2 严格路由，此前只走宽松 normalize_mapping）/离线 `redact_skill/restore.py` 同契约同过；私有仓 `scripts/redact-skill/apply_ledger.py`+《账本格式契约》同步。测试：新增 `test_issue402_restore_provenance.py` 24 例（对账门/内嵌/四道裁决/一对多精确还原/sha 失配仍回放/span 篡改回退/三口径/离线同契约），#392 一对多测试按新契约改钉（精确还原取代 ambiguous——ambiguous 语义保留给历史表），全量 3871 passed 零回归。
