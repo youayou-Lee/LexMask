@@ -5,11 +5,16 @@ import { useDropzone, type FileRejection } from 'react-dropzone';
 import { useT } from '@/i18n';
 import { UploadError, uploadWithProgress } from '../api';
 import { Button } from '@/components/ui/button';
+
+/** Issue#414：供料模式一次上传的多文件档数上限（一案）。 */
+export const MAX_CASE_FILES = 50;
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
 interface StepUploadProps {
   onUploaded: (taskId: string) => void;
+  /** Issue#414：多文件上传（一案）——由页面层建 job 并进入案级审阅。 */
+  onCaseFiles?: (files: File[]) => void;
 }
 
 /**
@@ -17,7 +22,7 @@ interface StepUploadProps {
  * 上传走 XHR（uploadWithProgress）拿真实上传进度——196MB 大文件 fetch 全程黑盒（用户验收反馈）。
  * 上传失败/拒收只走本步内的 issue 框展示（不喂页面横幅，评审 R1 去重——横幅留给后续步骤的错误）。
  */
-export function StepUpload({ onUploaded }: StepUploadProps) {
+export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
   const t = useT();
   // file 留在组件态以便带密码重传；密码只存这里，不打日志、不进任何全局状态
   const [file, setFile] = useState<File | null>(null);
@@ -72,13 +77,22 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
     (accepted: File[]) => {
       if (accepted.length === 0) return;
       if (busy) return; // 提交中拖拽位已置灰（dropzone disabled），回调侧再兜一道
+      if (accepted.length > 1) {
+        // Issue#414：多文件 = 一案 → 页面层建 agent_batch job（复用案级归一）
+        if (!onCaseFiles) {
+          setIssue(t('agentMd.rejectMultiple'));
+          return;
+        }
+        onCaseFiles(accepted);
+        return;
+      }
       const picked = accepted[0];
       setFile(picked);
       setNeedPassword(false);
       setPassword('');
       void upload(picked);
     },
-    [busy, upload],
+    [busy, upload, onCaseFiles, t],
   );
 
   const onDropRejected = useCallback(
@@ -101,8 +115,8 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
     onDrop,
     onDropRejected,
     accept: { 'application/pdf': ['.pdf'] },
-    maxFiles: 1,
-    multiple: false,
+    maxFiles: MAX_CASE_FILES,  // Issue#414：一案上限 50 份（单文件仍走单动线）
+    multiple: true,
     disabled: busy,
   });
 
@@ -121,6 +135,9 @@ export function StepUpload({ onUploaded }: StepUploadProps) {
         {t('agentMd.expectationLine')}
       </p>
       <p className="text-sm leading-6 text-muted-foreground">{t('agentMd.uploadHint')}</p>
+      <p className="text-xs leading-5 text-muted-foreground/80" data-testid="agent-md-case-hint">
+        {t('agentMd.caseUploadHint')}
+      </p>
 
       <div
         {...getRootProps()}

@@ -1,7 +1,7 @@
 // Copyright 2026 LexMask Contributors
 
 /** /agent-md 页面的流程步骤（Issue#75 喂 Agent 并行模式）。 */
-export type FlowStep = 'upload' | 'processing' | 'review' | 'result';
+export type FlowStep = 'upload' | 'processing' | 'review' | 'result' | 'case-review';
 
 /** GET /agent-md/{id}/mapping 返回的单条映射项（后端 snake_case 原样）。 */
 export interface MappingItemDto {

@@ -16,6 +16,9 @@ import { StepUpload } from './components/step-upload';
 import { StepProcessing } from './components/step-processing';
 import { StepReview } from './components/step-review';
 import { StepResult } from './components/step-result';
+import { StepCaseReview } from './components/step-case-review';
+import { createJob, submitJob } from '@/services/jobsApi';
+import { fileApi } from '@/services/api';
 
 /** 活跃任务 localStorage 键：跨页面跳转后恢复动线（用户反馈「切页面状态全丢」）。 */
 export const ACTIVE_TASK_KEY = 'agent-md.active-task';
@@ -31,6 +34,9 @@ export function AgentMd() {
   const [status, setStatus] = useState<AgentMdStatus | null>(null);
   const [items, setItems] = useState<MappingItemDto[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Issue#414：多文件（一案）动线——job 级案级审阅
+  const [caseJobId, setCaseJobId] = useState<string | null>(null);
+  const [caseBusy, setCaseBusy] = useState(false);
   // 挂载恢复只跑一次：fileId 分流参数 / localStorage 活跃任务
   const bootstrapped = useRef(false);
 
@@ -55,8 +61,38 @@ export function AgentMd() {
     setStatus(null);
     setError(null);
     setTaskId(null);
+    setCaseJobId(null);
+    setCaseBusy(false);
     setStep('upload');
   }, []);
+
+  // Issue#414：多文件 = 一案 → 建 agent_batch job（逐文件登记同一 job）→ submit →
+  // 进入案级审阅（批量的引擎、供料的界面；案级归一 #403 全量生效）。
+  const startCase = useCallback(
+    async (files: File[]) => {
+      if (caseBusy) return;
+      setCaseBusy(true);
+      setError(null);
+      try {
+        const job = await createJob({
+          job_type: 'agent_batch',
+          title: `${t('agentMd.caseTitle')} ${new Date().toLocaleString()}`,
+        });
+        for (const f of files) {
+          await fileApi.upload(f, null, job.id, 'batch');
+        }
+        await submitJob(job.id);
+        setCaseJobId(job.id);
+        setStep('case-review');
+      } catch (exc) {
+        const message = exc instanceof Error && exc.message ? exc.message : t('agentMd.uploadFailed');
+        setError(`${t('agentMd.uploadFailed')}：${message}`);
+      } finally {
+        setCaseBusy(false);
+      }
+    },
+    [caseBusy, t],
+  );
 
   // 挂载恢复：?fileId= 分流（playground 入口，免重传）→ 直接建任务；
   // 否则读 localStorage 活跃任务，状态可续（解析/NER/评审/出稿）则恢复到对应步骤。
@@ -184,7 +220,10 @@ export function AgentMd() {
           {error}
         </div>
       )}
-      {step === 'upload' && <StepUpload onUploaded={startTask} />}
+      {step === 'upload' && <StepUpload onUploaded={startTask} onCaseFiles={startCase} />}
+      {step === 'case-review' && caseJobId && (
+        <StepCaseReview jobId={caseJobId} onNewUpload={resetToUpload} />
+      )}
       {step === 'processing' && (
         <StepProcessing
           status={status}
