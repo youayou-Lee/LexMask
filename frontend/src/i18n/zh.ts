@@ -2877,6 +2877,8 @@ Object.assign(zhOverrides, {
   'agentMd.title': '供料模式 — 案卷转脱敏 Markdown',
   'agentMd.uploadHint': '上传一份 PDF 案卷，产出可直接投喂云端法律 AI 的脱敏 Markdown 与映射表',
   'agentMd.caseUploadHint': '一次拖入多个文件（≤50）即按「一案」处理：跨文件统一化名 + 案级映射表审阅；单文件仍走原有单卷动线。',
+  'agentMd.caseEncryptedFileHint': '该文件为加密 PDF——请先单独上传并用密码解密，再放入多文件一案',
+  'agentMd.caseFileUploadFailed': '「{file}」上传失败：{msg}（本案已取消，未开始处理）',
   'agentMd.caseTitle': '一案供料',
   'agentMd.caseConfirming': '确认中…',
   'agentMd.caseConfirmAll': '一键确认整案',

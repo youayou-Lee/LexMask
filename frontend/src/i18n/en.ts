@@ -2947,6 +2947,8 @@ Object.assign(enOverrides, {
   'agentMd.title': 'AI feed mode — Case File to Redacted Markdown',
   'agentMd.uploadHint': 'Upload a PDF case file to produce redacted Markdown and a mapping table ready to feed cloud legal AI',
   'agentMd.caseUploadHint': 'Drop multiple files (≤50) at once to process them as one case: cross-file unified pseudonyms + case-level mapping review. Single files keep the original flow.',
+  'agentMd.caseEncryptedFileHint': 'This file is an encrypted PDF — upload it alone first to decrypt, then include it in the case',
+  'agentMd.caseFileUploadFailed': '"{file}" upload failed: {msg} (case cancelled, nothing processed)',
   'agentMd.caseTitle': 'Case feed',
   'agentMd.caseConfirming': 'Confirming…',
   'agentMd.caseConfirmAll': 'Confirm whole case',

@@ -17,7 +17,7 @@ import { StepProcessing } from './components/step-processing';
 import { StepReview } from './components/step-review';
 import { StepResult } from './components/step-result';
 import { StepCaseReview } from './components/step-case-review';
-import { createJob, submitJob } from '@/services/jobsApi';
+import { createJob, deleteJob, submitJob } from '@/services/jobsApi';
 import { fileApi } from '@/services/api';
 
 /** 活跃任务 localStorage 键：跨页面跳转后恢复动线（用户反馈「切页面状态全丢」）。 */
@@ -79,9 +79,26 @@ export function AgentMd() {
           title: `${t('agentMd.caseTitle')} ${new Date().toLocaleString()}`,
         });
         for (const f of files) {
-          await fileApi.upload(f, null, job.id, 'batch');
+          try {
+            await fileApi.upload(f, null, job.id, 'batch');
+          } catch (exc) {
+            // 逐文件失败：点名文件 + 清理已建的空壳 job（不留孤儿草案任务）
+            const code = (exc as { code?: string }).code;
+            const message = exc instanceof Error ? exc.message : String(exc);
+            const hint =
+              code === 'PDF_ENCRYPTED_NEEDS_PASSWORD' || code === 'PDF_WRONG_PASSWORD'
+                ? t('agentMd.caseEncryptedFileHint')
+                : message;
+            await deleteJob(job.id).catch(() => undefined);
+            throw new Error(t('agentMd.caseFileUploadFailed').replace('{file}', f.name).replace('{msg}', hint));
+          }
         }
-        await submitJob(job.id);
+        try {
+          await submitJob(job.id);
+        } catch (exc) {
+          await deleteJob(job.id).catch(() => undefined);
+          throw exc;
+        }
         setCaseJobId(job.id);
         setStep('case-review');
       } catch (exc) {
