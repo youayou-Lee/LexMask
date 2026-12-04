@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const getJob = vi.fn();
 const commitAllReviews = vi.fn();
 const batchDownloadZip = vi.fn();
+const triggerDownload = vi.fn();
 
 vi.mock('@/services/jobsApi', () => ({
   getJob: (...args: unknown[]) => getJob(...args),
@@ -22,6 +23,12 @@ vi.mock('@/services/jobsApi', () => ({
 }));
 vi.mock('@/services/api', () => ({
   fileApi: { batchDownloadZip: (...args: unknown[]) => batchDownloadZip(...args) },
+}));
+vi.mock('@/features/auth/auth-context', () => ({
+  useAuth: () => ({ status: { can_bulk_confirm: true } }),
+}));
+vi.mock('@/features/batch/hooks/use-batch-wizard-utils', () => ({
+  triggerDownload: (...args: unknown[]) => triggerDownload(...args),
 }));
 
 import { StepCaseReview } from './step-case-review';
@@ -80,5 +87,55 @@ describe('StepCaseReview', () => {
     await waitFor(() => expect(screen.getByTestId('case-export')).toBeTruthy());
     fireEvent.click(screen.getByTestId('case-export'));
     await waitFor(() => expect(batchDownloadZip).toHaveBeenCalled());
+  });
+
+  it('文件仍在处理时确认按钮禁用（C1 settled 门控）', async () => {
+    getJob.mockResolvedValue({
+      ...AWAITING,
+      items: [
+        AWAITING.items[0], // awaiting
+        { ...AWAITING.items[1], status: 'processing' }, // 仍在识别
+      ],
+    });
+    render(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-confirm-all')).toBeTruthy());
+    expect(screen.getByTestId('case-confirm-all').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('case-status').textContent).toContain('仍在识别');
+  });
+
+  it('全部就绪（settled）后确认按钮可用', async () => {
+    render(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-confirm-all')).toBeTruthy());
+    expect(screen.getByTestId('case-confirm-all').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('完成态停止轮询（I3）', async () => {
+    getJob.mockResolvedValue({
+      ...AWAITING,
+      status: 'completed',
+      items: AWAITING.items.map((it) => ({ ...it, status: 'completed', has_output: true })),
+    });
+    render(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-status').textContent).toContain('整案已出稿'));
+    const callsAtDone = getJob.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 3500));
+    expect(getJob.mock.calls.length).toBe(callsAtDone); // 不再轮询
+  });
+
+  it('导出调用参数正确并延迟 revoke（I5）', async () => {
+    getJob.mockResolvedValue({
+      ...AWAITING,
+      status: 'completed',
+      items: AWAITING.items.map((it) => ({ ...it, status: 'completed', has_output: true })),
+    });
+    batchDownloadZip.mockResolvedValue(new Blob(['zip']));
+    render(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-export')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('case-export'));
+    await waitFor(() => expect(triggerDownload).toHaveBeenCalled());
+    const [ids, redacted, jobId] = batchDownloadZip.mock.calls[0] as [string[], boolean, string];
+    expect(ids).toEqual(['f1', 'f2']);
+    expect(redacted).toBe(true);
+    expect(jobId).toBe('j1');
   });
 });

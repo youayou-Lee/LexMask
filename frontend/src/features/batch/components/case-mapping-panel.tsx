@@ -20,7 +20,7 @@ import { useT } from '@/i18n';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
-export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
+export function CaseMappingPanel({ jobId, refreshToken = 0 }: { jobId: string | null; refreshToken?: number }) {
   const t = useT();
   const [state, setState] = useState<LoadState>('idle');
   const [data, setData] = useState<CaseMapping | null>(null);
@@ -101,6 +101,12 @@ export function CaseMappingPanel({ jobId }: { jobId: string | null }) {
     };
   }, [jobId, load, pollUntilDone]);
 
+
+  // 外部刷新信号（Issue#414 C2）：案级数据在识别完成/确认推进后变化，重载。
+  useEffect(() => {
+    if (!jobId || refreshToken <= 0) return;
+    void load();
+  }, [jobId, refreshToken, load]);
 
   const onGenerate = useCallback(async () => {
     if (!jobId) return;

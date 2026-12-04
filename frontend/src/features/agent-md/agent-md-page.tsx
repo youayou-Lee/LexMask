@@ -83,14 +83,21 @@ export function AgentMd() {
             await fileApi.upload(f, null, job.id, 'batch');
           } catch (exc) {
             // 逐文件失败：点名文件 + 清理已建的空壳 job（不留孤儿草案任务）
-            const code = (exc as { code?: string }).code;
+            const code = (exc as { errorCode?: string }).errorCode;
             const message = exc instanceof Error ? exc.message : String(exc);
             const hint =
               code === 'PDF_ENCRYPTED_NEEDS_PASSWORD' || code === 'PDF_WRONG_PASSWORD'
                 ? t('agentMd.caseEncryptedFileHint')
                 : message;
-            await deleteJob(job.id).catch(() => undefined);
-            throw new Error(t('agentMd.caseFileUploadFailed').replace('{file}', f.name).replace('{msg}', hint));
+            const cleanupNote = await deleteJob(job.id)
+              .then(() => t('agentMd.caseCleanupOk'))
+              .catch(() => t('agentMd.caseCleanupFailed'));
+            throw new Error(
+              t('agentMd.caseFileUploadFailed')
+                .replace('{file}', f.name)
+                .replace('{msg}', hint)
+                .replace('{cleanup}', cleanupNote),
+            );
           }
         }
         try {
@@ -102,8 +109,9 @@ export function AgentMd() {
         setCaseJobId(job.id);
         setStep('case-review');
       } catch (exc) {
+        // startCase 抛错已是完整人话（含文件名/清理结果），不重复加前缀
         const message = exc instanceof Error && exc.message ? exc.message : t('agentMd.uploadFailed');
-        setError(`${t('agentMd.uploadFailed')}：${message}`);
+        setError(message);
       } finally {
         setCaseBusy(false);
       }

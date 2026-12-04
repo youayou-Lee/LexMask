@@ -1,6 +1,6 @@
 // Copyright 2026 LexMask Contributors
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDropzone, type FileRejection } from 'react-dropzone';
 import { useT } from '@/i18n';
 import { UploadError, uploadWithProgress } from '../api';
@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 interface StepUploadProps {
   onUploaded: (taskId: string) => void;
   /** Issue#414：多文件上传（一案）——由页面层建 job 并进入案级审阅。 */
-  onCaseFiles?: (files: File[]) => void;
+  onCaseFiles?: (files: File[]) => void | Promise<void>;
 }
 
 /**
@@ -33,6 +33,13 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
   const [progress, setProgress] = useState<{ percent: number; loadedBytes: number; totalBytes: number } | null>(
     null,
   );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const formatMb = (bytes: number) => `${Math.round(bytes / (1024 * 1024))}MB`;
 
@@ -83,7 +90,18 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
           setIssue(t('agentMd.rejectMultiple'));
           return;
         }
-        onCaseFiles(accepted);
+        // I1：整段 busy（dropzone disabled），防单文件投递混入/重复拖入被静默吞
+        setBusy(true);
+        setIssue(null);
+        Promise.resolve(onCaseFiles(accepted))
+          .catch((exc) => {
+            if (mountedRef.current) {
+              setIssue(exc instanceof Error ? exc.message : t('agentMd.uploadFailed'));
+            }
+          })
+          .finally(() => {
+            if (mountedRef.current) setBusy(false);
+          });
         return;
       }
       const picked = accepted[0];

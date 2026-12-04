@@ -147,4 +147,11 @@ describe('CaseMappingPanel', () => {
     // 首轮 load=running → 挂载自动启动轮询 → 第二轮 done 停止
     await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2), { timeout: 4000 });
   });
+
+  it('refreshToken 变化会重新拉取（C2 案级面板刷新）', async () => {
+    const { rerender } = render(<CaseMappingPanel jobId="j1" refreshToken={0} />);
+    await waitFor(() => expect(getCaseMapping).toHaveBeenCalledTimes(1));
+    rerender(<CaseMappingPanel jobId="j1" refreshToken={1} />);
+    await waitFor(() => expect(getCaseMapping.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
 });

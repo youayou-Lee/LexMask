@@ -385,8 +385,24 @@ def test_gate_single_file_not_blocked(case_env):
 
     store, fs = case_env
     job_id = store.create_job(job_type=JobType.AGENT_BATCH)
-    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")])
+    _add_item(store, fs, job_id, "f-a", [_entry("E001", "甲公司", "某甲1")],
+              status=JobItemStatus.AWAITING_REVIEW)  # settled（五审 C1 闸放行终态）
     _assert_case_unify_ready(store, store.get_job(job_id))  # 不抛
+
+
+def test_gate_not_settled_409(case_env):
+    """五审 C1：存在非终态 item → 409 CASE_NOT_SETTLED（禁止提前整案确认）。"""
+    from app.services.job_management_service import _assert_case_unify_ready
+
+    store, fs = case_env
+    # 两 item 建为 PENDING（status=None 默认）；A 升 awaiting_review，B 仍在排队
+    job_id, ia, _ib = _two_item_job(
+        store, fs, [_entry("E001", "甲公司", "某甲1")], [_entry("E001", "甲公司", "某甲1")],
+        status=None)
+    store.update_item_status(ia, JobItemStatus.AWAITING_REVIEW)
+    with pytest.raises(AppError) as exc:
+        _assert_case_unify_ready(store, store.get_job(job_id))
+    assert exc.value.error_code == "CASE_NOT_SETTLED"
 
 
 def test_gate_backfill_rule_stage_when_missing(case_env):

@@ -1633,6 +1633,22 @@ def _assert_case_unify_ready(store, job: dict[str, Any]) -> None:
     if str(job.get("job_type") or "") == "agent_batch":
         from app.services.case_unify_orchestrator import CaseUnifyError
 
+        # 门⑥五审 C1：识别未收口时禁止确认——部分账本先跑归一，已完成件将永远拿不到
+        # 案级修订（_write_item_revisions 只写 AWAITING_REVIEW），会静默产出跨文件不一致。
+        busy = {
+            JobItemStatus.PENDING.value, JobItemStatus.QUEUED.value,
+            JobItemStatus.PROCESSING.value, JobItemStatus.PARSING.value,
+            JobItemStatus.NER.value, JobItemStatus.VISION.value,
+            JobItemStatus.REDACTING.value, JobItemStatus.REVIEW_APPROVED.value,
+        }
+        unsettled = [it for it in store.list_items(str(job.get("id") or ""))
+                     if str(it.get("status")) in busy]
+        if unsettled:
+            raise AppError(
+                status_code=409,
+                error_code="CASE_NOT_SETTLED",
+                message=f"仍有 {len(unsettled)} 个文件在识别中——全部文件就绪后才能整案确认（案级归一需要全案账本）",
+            )
         try:
             ensure_rule_stage(store, job)  # C1 兜底：refresh 钩子未跑（如历史 job）时补跑
         except CaseUnifyError as exc:
