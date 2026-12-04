@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-04（Issue#415）
+
+- **fix：agent_runtime 日志盲区——空 stdout 覆写 wrapper 日志 + stderr 不落盘（#415，#414 活栈 E2E 诊断期发现）**——生产 wrapper（`bash -c 'dsh headless … > agent_stdout.log 2>&1'`）在 shell 内把 agent 输出重定向进 run 目录同名日志，调度器收到的 `proc.stdout` 必为空；`scheduler._run_task` 收尾无条件 `write_bytes(_cap_stdout(proc.stdout))` ⇒ agent 崩溃现场（dsh 真实报错）被收集器自己抹成 **0 字节**，`proc.stderr` 从不落盘。修复（成功/失败/超时三路共用 `_persist_agent_logs`）：开跑前先清本 attempt 的 `agent_stdout.log`/`agent_stderr.log`（同一 run_dir 重试复用目录，防旧现场被当成本次）；stdout 非空才覆写；为空且文件不存在=建空文件（#395 口径不变）；为空但文件已存在=**保留 wrapper 本次写入的现场**；stderr 非空落 `agent_stderr.log`（同 `_cap_stdout` 体积截断）。测试：新增 4 例（wrapper 自写日志在 exit≠0 时内容保留（子串断言） / stderr 落盘 / 超时路径保留现场 / 重试不残留旧日志），四修复点变异全红；`test_agent_runtime.py` 39 例绿，全量零回归。
+
 ## 2026-12-04（Issue#414）
 
 - **feat：供料模式上传页多文件（一案）——直接多文件上传 + 案级审阅入口（#414，消费 #403 引擎）**——供料上传页支持一次拖入 ≤50 份材料按「一案」处理（单文件仍走原单卷动线，零改动）：前端建 agent_batch job（逐文件登记同一 job）→ submit → 进入**案级审阅步骤**（`StepCaseReview`：案级映射表/冲突/同值组 + 别名建议制 + 文件列表逐件状态 + 一键确认整案 + 失败挂账 + 导出整案 zip）；`FlowStep` 增 case-review；案级 job 刷新恢复（CASE_JOB_KEY 读写；有活跃案级任务时直接进审阅）。**门⑥五审 2C+7I 全修**：C1 **settled 门控**（存在非终态 item 禁止确认——后端 `_assert_case_unify_ready` 同步加 `409 CASE_NOT_SETTLED` 兜底，防「部分账本先归一→已完成件永远拿不到案级修订」的静默不一致）；C2 案级面板随 settled 刷新（`refreshToken`，此前进入时账本未落盘→面板恒空）；I1 多文件上传整段 busy（dropzone 置灰，防单文件投递混入）；I2 `can_bulk_confirm` 权限门控；I3 轮询终态停止 + `performance=false` + 连续失败显式报错 + cancelled 态；I4 确认后 confirming 态至 awaiting 清零 + 失败行 error_message + 后台渲染失败时 confirming 复位警示（六审 Important-1；/commit-all 为后台 ack，failed 由轮询呈现）；I5 导出复用 `triggerDownload`（延迟 revoke）+ skipped 披露；I6 上传错误码字段修正（errorCode）+ 清理结果可见；I7 补 page 级建案链/中途失败清理/step-upload 分流/轮询终态/面板刷新/导出参数测试。测试：前端新增 14 例（page 建案链 3 + step-upload 分流 3 + 案级审阅 8），全量 **1010 passed**；后端 +1 例（CASE_NOT_SETTLED），全量零回归；ruff/tsc/build/G4 绿。
