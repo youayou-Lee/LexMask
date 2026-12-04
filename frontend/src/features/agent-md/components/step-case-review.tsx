@@ -83,18 +83,40 @@ export function StepCaseReview({ jobId, onNewUpload }: StepCaseReviewProps) {
       let next: CaseReviewPhase = 'processing';
       if (allCompleted) next = 'completed';
       else if (anyAwaiting) next = 'awaiting_review';
-      else if (allSettled && anyFailed) next = completedCount > 0 ? 'partial' : 'failed';
+      else if (allSettled) {
+        // 无 busy 且无 awaiting（含 failed/cancelled 混合）→ 收口，不再永久「识别中」
+        next = completedCount > 0 ? 'partial' : 'failed';
+      }
       setPhase(next);
 
-      // I4：确认中状态随 awaiting 清零结束
-      if (confirmingRef.current && !anyAwaiting && allSettled) {
+      // I4（六审 Important-1）：确认中状态复位——
+      //   a) awaiting 清零且全终态 → 完成；
+      //   b) 全部 awaiting item 均带 error_message（后台渲染失败但状态保持 awaiting）
+      //      → 复位 confirming + 警示（否则按钮永久「确认中…」不可重试）。
+      const awaitingItems = items.filter((it) => it.status === 'awaiting_review');
+      if (confirmingRef.current && allSettled && !anyAwaiting) {
         confirmingRef.current = false;
         setConfirming(false);
         setMsg(
           anyFailed
-            ? { text: t('agentMd.caseConfirmDoneWithFailed').replace('{n}', String(items.filter((it) => it.status === 'failed').length)), tone: 'warn' }
+            ? {
+                text: t('agentMd.caseConfirmDoneWithFailed').replace(
+                  '{n}', String(items.filter((it) => it.status === 'failed').length)),
+                tone: 'warn',
+              }
             : { text: t('agentMd.caseConfirmDone'), tone: 'ok' },
         );
+      } else if (
+        confirmingRef.current
+        && awaitingItems.length > 0
+        && awaitingItems.every((it) => Boolean(it.error_message))
+      ) {
+        confirmingRef.current = false;
+        setConfirming(false);
+        setMsg({
+          text: t('agentMd.caseConfirmStuck').replace('{n}', String(awaitingItems.length)),
+          tone: 'err',
+        });
       }
     },
     [t],
@@ -163,16 +185,9 @@ export function StepCaseReview({ jobId, onNewUpload }: StepCaseReviewProps) {
     confirmingRef.current = true;
     setConfirming(true);
     try {
-      const result = await commitAllReviews(jobId);
-      // I4：后台语义——确认请求只表示已受理；failed 立即披露
-      if (result.failed?.length) {
-        setMsg({
-          text: t('agentMd.caseConfirmPartial')
-            .replace('{failed}', String(result.failed.length))
-            .replace('{reasons}', result.failed.map((f) => f.error).join('；')),
-          tone: 'warn',
-        });
-      }
+      // 六审 Important-1：/review/commit-all 为后台 ack（failed 字段恒空），结果一律由
+      // 轮询呈现（失败行 error_message + 卡死复位提示）。
+      await commitAllReviews(jobId);
       await load();
     } catch (exc) {
       confirmingRef.current = false;
@@ -317,7 +332,7 @@ export function StepCaseReview({ jobId, onNewUpload }: StepCaseReviewProps) {
             {confirming ? t('agentMd.caseConfirming') : t('agentMd.caseConfirmAll')}
           </Button>
         )}
-        <Button variant="outline" onClick={() => void onExport()} disabled={busy || completedCount === 0}
+        <Button variant="outline" onClick={() => void onExport()} disabled={busy || confirming || completedCount === 0}
                 data-testid="case-export">
           {completedCount === items.length ? t('agentMd.caseExport') : t('agentMd.caseExportPartialBtn')}
         </Button>

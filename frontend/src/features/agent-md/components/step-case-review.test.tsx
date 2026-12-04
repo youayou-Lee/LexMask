@@ -138,4 +138,21 @@ describe('StepCaseReview', () => {
     expect(redacted).toBe(true);
     expect(jobId).toBe('j1');
   });
+
+  it('后台确认失败（awaiting 均带 error_message）→ confirming 复位并警示（六审 Important-1）', async () => {
+    commitAllReviews.mockResolvedValue({ job_id: 'j1', total_awaiting: 1, confirmed: 0, failed: [], started: true });
+    const { rerender } = render(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-confirm-all')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('case-confirm-all'));
+    await waitFor(() => expect(commitAllReviews).toHaveBeenCalled());
+    // 模拟后台渲染失败：item 留在 awaiting_review 且带 error_message
+    getJob.mockResolvedValue({
+      ...AWAITING,
+      items: AWAITING.items.map((it) => ({ ...it, status: 'awaiting_review', error_message: 'render failed' })),
+    });
+    rerender(<StepCaseReview jobId="j1" onNewUpload={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('case-msg').textContent).toContain('渲染失败'), { timeout: 5000 });
+    const btn = screen.getByTestId('case-confirm-all');
+    expect(btn.hasAttribute('disabled')).toBe(false); // confirming 已复位，可重试
+  });
 });

@@ -16,7 +16,7 @@ import { StepUpload } from './components/step-upload';
 import { StepProcessing } from './components/step-processing';
 import { StepReview } from './components/step-review';
 import { StepResult } from './components/step-result';
-import { StepCaseReview } from './components/step-case-review';
+import { CASE_JOB_KEY, StepCaseReview } from './components/step-case-review';
 import { createJob, deleteJob, submitJob } from '@/services/jobsApi';
 import { fileApi } from '@/services/api';
 
@@ -39,6 +39,16 @@ export function AgentMd() {
   const [caseBusy, setCaseBusy] = useState(false);
   // 挂载恢复只跑一次：fileId 分流参数 / localStorage 活跃任务
   const bootstrapped = useRef(false);
+
+  // Issue#414：案级 job 刷新恢复（CASE_JOB_KEY）——有活跃案级任务时直接进案级审阅
+  useEffect(() => {
+    if (bootstrapped.current) return;
+    const savedCase = localStorage.getItem(CASE_JOB_KEY);
+    if (savedCase && !searchParams.get('taskId')) {
+      setCaseJobId(savedCase);
+      setStep('case-review');
+    }
+  }, [searchParams]);
 
   // 错误横幅只承载「当前步骤不可见」的瞬时错误，步骤推进即清（评审 R1：防陈旧横幅跟随全流程）
   const onUploaded = useCallback((id: string) => {
