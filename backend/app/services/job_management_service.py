@@ -12,6 +12,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.errors import AppError
 from app.core.persistence import to_jsonable
 from app.core.sqlite_base import connect_sqlite
 from app.models.common import ReplacementMode
@@ -94,6 +95,19 @@ def refresh_job_status(store: JobStore, job_id: str) -> None:
             store.update_job_status(job_id, JobStatus.FAILED)
     except Exception:
         pass  # 状态已是目标值或转换不合法，忽略
+
+    # Issue#403：供料批量案级规则层——全部 item 已到可审阅/完成（无处理中）时自动跑，
+    # 指纹幂等（同账本快照只跑一次）。fail-open：规则层失败只落 state=failed + 日志，
+    # 确认入口按 state 闸出显式失败（不在状态刷新热路径上抛错、不阻断 item 流转）。
+    if str(job.get("job_type") or "") == "agent_batch":
+        reviewable = {JobItemStatus.AWAITING_REVIEW.value, JobItemStatus.COMPLETED.value}
+        if sts and all(s in reviewable for s in sts) and len(sts) > 1:
+            try:
+                from app.services.case_unify_orchestrator import run_rule_stage
+
+                run_rule_stage(store, job_id)
+            except Exception:
+                logger.exception("case_unify rule stage failed for job %s", job_id[:8])
 
 
 # ---------------------------------------------------------------------------
@@ -1247,9 +1261,17 @@ def get_agent_md_mapping(store: JobStore, job_id: str, item_id: str) -> dict[str
         elif action == "custom":
             target["replacement"] = str(d.get("replacement") or target["replacement"])
             target["excluded"] = False
+    # 门⑥ Important-4：展示面与出稿面一致——用户在 decisions 里显式改判过的 id，
+    # 案级 revisions 不再覆盖（commit 侧同口径 _drop_decided_revisions）。
+    _decided_ids = {
+        str(d.get("id")) for d in (saved.get("agent_md_decisions") or [])
+        if isinstance(d, dict) and d.get("id")
+    }
     for r in saved.get("agent_md_ledger_revisions") or []:
         target = by_id.get(str(r.get("id")))
         if target is None:
+            continue
+        if str(r.get("id")) in _decided_ids:
             continue
         action = r.get("action")
         if action not in ("mask", "pseudonym", "keep"):
@@ -1369,9 +1391,32 @@ def _summarize_run_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _drop_decided_revisions(revisions: list, decisions: list) -> list:
+    """门⑥ I7：用户显式改判（decisions）优先——被用户操作过的条目不再被案级修订覆盖。"""
+    decided = {
+        str(d.get("id")) for d in (decisions or [])
+        if isinstance(d, dict) and d.get("id")
+    }
+    return [
+        r for r in (revisions or [])
+        if isinstance(r, dict) and str(r.get("id") or "") not in decided
+    ]
+
+
 def save_review_draft(store: JobStore, job_id: str, item_id: str, payload: dict) -> dict[str, Any]:
     get_job_and_item(store, job_id, item_id)
-    store.save_item_review_draft(item_id, payload)
+    # 门⑥ C5：payload 未携带 agent_md_ledger_revisions 时保留草稿里已有的（案级通道
+    # 维护的修订不能被 UI autosave 整份覆盖擦除）；payload 显式携带则以 payload 为准。
+    merged = dict(payload or {})
+    existing = store.get_item_review_draft(item_id) or {}
+    if not merged.get("agent_md_ledger_revisions"):
+        if existing.get("agent_md_ledger_revisions"):
+            merged["agent_md_ledger_revisions"] = existing["agent_md_ledger_revisions"]
+    # 门⑥ Minor-6：同机制保护 decisions——autosave 只带当前会话 edits，切文件返回后
+    # payload decisions 为空会清掉已存决策（#375 既有问题，与本修复同机制）。
+    if not merged.get("agent_md_decisions") and existing.get("agent_md_decisions"):
+        merged["agent_md_decisions"] = existing["agent_md_decisions"]
+    store.save_item_review_draft(item_id, merged)
     store.touch_job_updated(job_id)
     return review_draft_response(store, item_id)
 
@@ -1532,6 +1577,7 @@ async def commit_agent_md_review(
     失败打回 AWAITING_REVIEW 带 error_message（可改后重提），与 Redactor 路径语义对齐；
     草稿缺失（如识别段未跑完）同样打回，由用户重跑识别修复。
     """
+    _assert_case_unify_ready(store, job)
     from app.services.agent_md_batch import commit_agent_md_item
     from app.services.file_management_service import _file_store_lock, file_store
 
@@ -1575,6 +1621,61 @@ async def commit_agent_md_review(
     return item_to_out(item_done)
 
 
+def _assert_case_unify_ready(store, job: dict[str, Any]) -> None:
+    """案级归一确认闸（Issue#403 D8/失败语义）：未处置建议或规则层失败 → 409。
+
+    规则层未跑（如单文件案/历史 job）不拦（零回归）；显式失败用 AppError 让
+    jobs API 层映射 409 + 机读 code。
+    """
+    from app.services.case_unify_orchestrator import _job_config, ensure_rule_stage
+    from app.services.case_unify_service import load_case_state, pending_suggestion_count
+
+    if str(job.get("job_type") or "") == "agent_batch":
+        from app.services.case_unify_orchestrator import CaseUnifyError
+
+        # 门⑥五审 C1：识别未收口时禁止确认——部分账本先跑归一，已完成件将永远拿不到
+        # 案级修订（_write_item_revisions 只写 AWAITING_REVIEW），会静默产出跨文件不一致。
+        busy = {
+            JobItemStatus.PENDING.value, JobItemStatus.QUEUED.value,
+            JobItemStatus.PROCESSING.value, JobItemStatus.PARSING.value,
+            JobItemStatus.NER.value, JobItemStatus.VISION.value,
+            JobItemStatus.REDACTING.value, JobItemStatus.REVIEW_APPROVED.value,
+        }
+        unsettled = [it for it in store.list_items(str(job.get("id") or ""))
+                     if str(it.get("status")) in busy]
+        if unsettled:
+            raise AppError(
+                status_code=409,
+                error_code="CASE_NOT_SETTLED",
+                message=f"仍有 {len(unsettled)} 个文件在识别中——全部文件就绪后才能整案确认（案级归一需要全案账本）",
+            )
+        try:
+            ensure_rule_stage(store, job)  # C1 兜底：refresh 钩子未跑（如历史 job）时补跑
+        except CaseUnifyError as exc:
+            # Important-6：规则层失败必须是 409 机读码（此前首请求 500、重试才 409）
+            raise AppError(
+                status_code=409,
+                error_code="CASE_UNIFY_FAILED",
+                message=f"案级归一规则层失败，未出稿：{exc}",
+            ) from exc
+    state = load_case_state(_job_config(job))
+    if not state:
+        return
+    if state.get("status") == "failed":
+        raise AppError(
+            status_code=409,
+            error_code="CASE_UNIFY_FAILED",
+            message=state.get("error") or "案级归一规则层失败，未出稿（请重跑案级归一）",
+        )
+    pending = pending_suggestion_count(state)
+    if pending:
+        raise AppError(
+            status_code=409,
+            error_code="CASE_SUGGESTIONS_PENDING",
+            message=f"存在 {pending} 条未处置的案级别名建议，请先逐条确认或驳回",
+        )
+
+
 async def commit_all_agent_md_reviews(
     store: JobStore, job_id: str, reviewer: str = "local"
 ) -> dict[str, Any]:
@@ -1590,6 +1691,7 @@ async def commit_all_agent_md_reviews(
     job = store.get_job(job_id)
     if not job:
         raise NotFoundError("job not found")
+    _assert_case_unify_ready(store, job)
     awaiting = [
         it for it in store.list_items(job_id)
         if it["status"] == JobItemStatus.AWAITING_REVIEW.value
@@ -1610,7 +1712,9 @@ async def commit_all_agent_md_reviews(
         try:
             _file_id, draft = drafts.get(item_id, (item.get("file_id"), {}))
             decisions = (draft or {}).get("agent_md_decisions") or []
-            revisions = (draft or {}).get("agent_md_ledger_revisions") or []
+            revisions = _drop_decided_revisions(
+                (draft or {}).get("agent_md_ledger_revisions") or [], decisions,
+            )
             async with _file_store_lock:
                 file_info = file_store.get(str(item["file_id"]))
             if not file_info:
@@ -1671,7 +1775,13 @@ async def commit_review(
     if item["status"] == JobItemStatus.COMPLETED.value:
         return item_to_out(item)
 
-    store.save_item_review_draft(item_id, payload)
+    # 门⑥ C5：payload 未带 revisions 时保留草稿里已有的（UI 单条确认不传 revisions）
+    merged_payload = dict(payload or {})
+    if not merged_payload.get("agent_md_ledger_revisions"):
+        existing = store.get_item_review_draft(item_id) or {}
+        if existing.get("agent_md_ledger_revisions"):
+            merged_payload["agent_md_ledger_revisions"] = existing["agent_md_ledger_revisions"]
+    store.save_item_review_draft(item_id, merged_payload)
     if item["status"] == JobItemStatus.PENDING.value:
         store.update_item_status(item_id, JobItemStatus.AWAITING_REVIEW)
 
@@ -1680,10 +1790,14 @@ async def commit_review(
     # Issue#375：账本修订（agent_md_ledger_revisions）随决策一并传入——skill 草稿
     # 按确认后备账本重跑 apply_ledger（改判=修订账本，零模型调用）。
     if str(job.get("job_type") or "") == JobType.AGENT_BATCH.value:
+        decisions = merged_payload.get("agent_md_decisions") or []
+        revisions = _drop_decided_revisions(
+            merged_payload.get("agent_md_ledger_revisions") or [], decisions,
+        )
         return await commit_agent_md_review(
             store, job, item,
-            payload.get("agent_md_decisions") or [],
-            ledger_revisions=payload.get("agent_md_ledger_revisions") or [],
+            decisions,
+            ledger_revisions=revisions,
             reviewer=reviewer,
         )
 

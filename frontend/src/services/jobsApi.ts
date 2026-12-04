@@ -832,6 +832,75 @@ export function commitAllReviews(jobId: string): Promise<CommitAllReviewsResult>
   );
 }
 
+// ─── Issue#403 案级归一：案级映射表 / 别名建议（建议制）────────────────────
+
+export type CaseMappingRow = {
+  id: string | null;
+  action: string;
+  original_text: string;
+  replacement: string | null;
+  entity_type: string;
+  files: Array<{ item_id: string; filename: string; pages: number[] }>;
+};
+
+export type CaseMappingSuggestion = {
+  id: string;
+  canonical_quote: string;
+  aliases: string[];
+  evidence: string;
+  confidence: 'high' | 'medium';
+  status: 'pending' | 'accepted' | 'rejected';
+};
+
+export type CaseMapping = {
+  job_id: string;
+  /** not_run | done | failed | empty */
+  status: string;
+  rule_summary: Record<string, unknown>;
+  conflicts: Array<Record<string, unknown>>;
+  same_value_groups: Array<Record<string, unknown>>;
+  /** I2：失败 item 显式挂账（不静默缺席案级表） */
+  failed_items: Array<{ item_id: string; filename: string; status: string; error: string }>;
+  suggestions_status: string;
+  suggestions_error: string | null;
+  pending_suggestions: number;
+  /** I8：建议全量（刷新页面后可读，驳回持久可观察） */
+  suggestions: CaseMappingSuggestion[];
+  suggestions_history: CaseMappingSuggestion[];
+  rows: CaseMappingRow[];
+};
+
+export type CaseSuggestion = {
+  id: string;
+  canonical_quote: string;
+  aliases: string[];
+  evidence: string;
+  confidence: 'high' | 'medium';
+  status: 'pending' | 'accepted' | 'rejected';
+};
+
+export function getCaseMapping(jobId: string): Promise<CaseMapping> {
+  return get<CaseMapping>(`/jobs/${encodeURIComponent(jobId)}/case-mapping`);
+}
+
+export function generateCaseSuggestions(
+  jobId: string,
+): Promise<{ job_id: string; started: boolean }> {
+  // C4 后台契约：立即返回 started，建议结果经 case-mapping 轮询读取
+  return post(`/jobs/${encodeURIComponent(jobId)}/case-suggestions/generate`, {});
+}
+
+export function decideCaseSuggestion(
+  jobId: string,
+  suggestionId: string,
+  decide: 'accept' | 'reject',
+): Promise<{ job_id: string; suggestion_id: string; status: string }> {
+  return post(
+    `/jobs/${encodeURIComponent(jobId)}/case-suggestions/${encodeURIComponent(suggestionId)}/decide`,
+    { decide },
+  );
+}
+
 // ─── Issue#257 一期：页级韧性（页状态 / 部分导出 / 导出记录）───────────────
 //
 // 「页格三态」的数据源：后端 page-status 端点把 performance.recognition.pages

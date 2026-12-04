@@ -16,6 +16,9 @@ import { StepUpload } from './components/step-upload';
 import { StepProcessing } from './components/step-processing';
 import { StepReview } from './components/step-review';
 import { StepResult } from './components/step-result';
+import { CASE_JOB_KEY, StepCaseReview } from './components/step-case-review';
+import { createJob, deleteJob, submitJob } from '@/services/jobsApi';
+import { fileApi } from '@/services/api';
 
 /** 活跃任务 localStorage 键：跨页面跳转后恢复动线（用户反馈「切页面状态全丢」）。 */
 export const ACTIVE_TASK_KEY = 'agent-md.active-task';
@@ -31,8 +34,21 @@ export function AgentMd() {
   const [status, setStatus] = useState<AgentMdStatus | null>(null);
   const [items, setItems] = useState<MappingItemDto[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Issue#414：多文件（一案）动线——job 级案级审阅
+  const [caseJobId, setCaseJobId] = useState<string | null>(null);
+  const [caseBusy, setCaseBusy] = useState(false);
   // 挂载恢复只跑一次：fileId 分流参数 / localStorage 活跃任务
   const bootstrapped = useRef(false);
+
+  // Issue#414：案级 job 刷新恢复（CASE_JOB_KEY）——有活跃案级任务时直接进案级审阅
+  useEffect(() => {
+    if (bootstrapped.current) return;
+    const savedCase = localStorage.getItem(CASE_JOB_KEY);
+    if (savedCase && !searchParams.get('taskId')) {
+      setCaseJobId(savedCase);
+      setStep('case-review');
+    }
+  }, [searchParams]);
 
   // 错误横幅只承载「当前步骤不可见」的瞬时错误，步骤推进即清（评审 R1：防陈旧横幅跟随全流程）
   const onUploaded = useCallback((id: string) => {
@@ -55,8 +71,63 @@ export function AgentMd() {
     setStatus(null);
     setError(null);
     setTaskId(null);
+    setCaseJobId(null);
+    setCaseBusy(false);
     setStep('upload');
   }, []);
+
+  // Issue#414：多文件 = 一案 → 建 agent_batch job（逐文件登记同一 job）→ submit →
+  // 进入案级审阅（批量的引擎、供料的界面；案级归一 #403 全量生效）。
+  const startCase = useCallback(
+    async (files: File[]) => {
+      if (caseBusy) return;
+      setCaseBusy(true);
+      setError(null);
+      try {
+        const job = await createJob({
+          job_type: 'agent_batch',
+          title: `${t('agentMd.caseTitle')} ${new Date().toLocaleString()}`,
+        });
+        for (const f of files) {
+          try {
+            await fileApi.upload(f, null, job.id, 'batch');
+          } catch (exc) {
+            // 逐文件失败：点名文件 + 清理已建的空壳 job（不留孤儿草案任务）
+            const code = (exc as { errorCode?: string }).errorCode;
+            const message = exc instanceof Error ? exc.message : String(exc);
+            const hint =
+              code === 'PDF_ENCRYPTED_NEEDS_PASSWORD' || code === 'PDF_WRONG_PASSWORD'
+                ? t('agentMd.caseEncryptedFileHint')
+                : message;
+            const cleanupNote = await deleteJob(job.id)
+              .then(() => t('agentMd.caseCleanupOk'))
+              .catch(() => t('agentMd.caseCleanupFailed'));
+            throw new Error(
+              t('agentMd.caseFileUploadFailed')
+                .replace('{file}', f.name)
+                .replace('{msg}', hint)
+                .replace('{cleanup}', cleanupNote),
+            );
+          }
+        }
+        try {
+          await submitJob(job.id);
+        } catch (exc) {
+          await deleteJob(job.id).catch(() => undefined);
+          throw exc;
+        }
+        setCaseJobId(job.id);
+        setStep('case-review');
+      } catch (exc) {
+        // startCase 抛错已是完整人话（含文件名/清理结果），不重复加前缀
+        const message = exc instanceof Error && exc.message ? exc.message : t('agentMd.uploadFailed');
+        setError(message);
+      } finally {
+        setCaseBusy(false);
+      }
+    },
+    [caseBusy, t],
+  );
 
   // 挂载恢复：?fileId= 分流（playground 入口，免重传）→ 直接建任务；
   // 否则读 localStorage 活跃任务，状态可续（解析/NER/评审/出稿）则恢复到对应步骤。
@@ -184,7 +255,10 @@ export function AgentMd() {
           {error}
         </div>
       )}
-      {step === 'upload' && <StepUpload onUploaded={startTask} />}
+      {step === 'upload' && <StepUpload onUploaded={startTask} onCaseFiles={startCase} />}
+      {step === 'case-review' && caseJobId && (
+        <StepCaseReview jobId={caseJobId} onNewUpload={resetToUpload} />
+      )}
       {step === 'processing' && (
         <StepProcessing
           status={status}

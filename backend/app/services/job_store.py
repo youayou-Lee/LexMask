@@ -568,6 +568,14 @@ class JobStore(RepairMixin):
             )
             conn.commit()
 
+    def update_job_config(self, job_id: str, config: dict[str, Any]) -> None:
+        """**merge 语义**改写 jobs.config_json（Issue#403；门⑥ Minor-7）。
+
+        调用方传入完整期望 config，本函数以「读-并-写」保证并发写入的其他键不丢
+        （case_unify 状态块整键覆盖，其余键保留）。
+        """
+        self.merge_job_config(job_id, dict(config or {}))
+
     def update_item_progress(
         self,
         item_id: str,
