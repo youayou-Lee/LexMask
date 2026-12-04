@@ -717,6 +717,139 @@ def test_agent_stdout_log_empty_when_no_output(tmp_path: Path):
     assert log.read_text(encoding="utf-8") == ""
 
 
+def test_wrapper_own_stdout_log_preserved_on_failure(tmp_path: Path):
+    """Issue#415：生产 wrapper 在 shell 内把 agent 输出重定向进 agent_stdout.log，
+    调度器收到的 proc.stdout 为空——不得用空 stdout 覆写，崩溃现场必须保留
+    （修复前该文件被 write_bytes(b"") 抹成 0 字节，dsh 真实报错丢失）。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "failing_agent.py"
+    agent.write_text(
+        "import sys\nsys.stderr.write('BOOM-415 agent crashed\\n')\nsys.exit(7)\n",
+        encoding="utf-8",
+    )
+    # 与生产 wrapper 同构：stdout/stderr 在 shell 内重定向进 agent_stdout.log
+    wrapper = [
+        "bash", "-c",
+        f'echo \'{{"type":"status","phase":"step_start"}}\' > agent_stdout.log; '
+        f'"{sys.executable}" "{agent}" >> agent_stdout.log 2>&1',
+    ]
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": wrapper,
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "failed"
+    assert (result.get("error") or {}).get("code") == "AGENT_EXIT_7"
+
+    log = run_dir / "agent_stdout.log"
+    assert log.is_file()
+    content = log.read_text(encoding="utf-8")
+    assert "step_start" in content, "wrapper 写入的首行日志不得被调度器抹掉"
+    assert "BOOM-415 agent crashed" in content, "agent 崩溃现场（dsh 真实报错）必须保留"
+
+
+def test_agent_stderr_written_to_run_dir(tmp_path: Path):
+    """Issue#415：proc.stderr（wrapper 自身错误，如命令拼接失败）落 agent_stderr.log，
+    不再静默丢弃；原有 stdout 落盘行为不变。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    agent = tmp_path / "ndjson_agent_415.py"
+    agent.write_text(NDJSON_AGENT, encoding="utf-8")
+    wrapper = [
+        "bash", "-c",
+        f'echo "WRAPPER-WARN-415" >&2; "{sys.executable}" "{agent}"',
+    ]
+
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "md_path": str(run_dir / "原文.md"),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": wrapper,
+    })
+    result = rt.wait(task_id, timeout=30.0)
+    assert result["status"] == "succeeded", result.get("error")
+
+    err = run_dir / "agent_stderr.log"
+    assert err.is_file(), "proc.stderr 非空时必须落 agent_stderr.log"
+    assert "WRAPPER-WARN-415" in err.read_text(encoding="utf-8")
+    # stdout 路径不受影响：NDJSON 仍逐行落 agent_stdout.log
+    lines = [ln for ln in (run_dir / "agent_stdout.log").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2
+
+
+def test_wrapper_stdout_log_preserved_on_timeout(tmp_path: Path):
+    """Issue#415：超时路径同样不得覆写 wrapper 自写日志（exc.stdout 为空时保留原内容）。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    wrapper = [
+        "bash", "-c",
+        "echo 'TIMEOUT-CONTEXT-415' > agent_stdout.log; exec sleep 30",
+    ]
+    rt = AgentRuntime(root=tmp_path / "events")
+    task_id = rt.submit(run_dir, {
+        "run_dir": str(run_dir),
+        "ledger_path": str(run_dir / "ledger.json"),
+        "agent_cmd": wrapper,
+        "timeout_sec": 1.5,
+    })
+    result = rt.wait(task_id, timeout=20.0)
+    assert result["status"] == "failed"
+    assert (result.get("error") or {}).get("code") == "AGENT_TIMEOUT"
+    content = (run_dir / "agent_stdout.log").read_text(encoding="utf-8")
+    assert "TIMEOUT-CONTEXT-415" in content, "超时路径 wrapper 日志必须保留（现场=超时前最后输出）"
+
+
+def test_retry_run_does_not_keep_stale_stdout_log(tmp_path: Path):
+    """Issue#415：同一 run_dir 重跑（item 重试复用 run 目录）时，本次无输出不得
+    残留上一次 attempt 的日志——日志必须反映**本次**现场（旧内容=误导性伪现场）。"""
+    from app.services.agent_runtime.scheduler import AgentRuntime
+
+    run_dir = tmp_path / "run"
+    rt = AgentRuntime(root=tmp_path / "events")
+    spec = {
+        "run_dir": str(run_dir),
+        "md_path": str(run_dir / "原文.md"),
+        "ledger_path": str(run_dir / "ledger.json"),
+    }
+
+    # 第一次 attempt：NDJSON agent + wrapper 写 stderr，stdout/stderr 日志都应有内容
+    first = tmp_path / "first_agent.py"
+    first.write_text(NDJSON_AGENT, encoding="utf-8")
+    first_cmd = ["bash", "-c", f'echo "OLD-STDERR-415" >&2; "{sys.executable}" "{first}"']
+    tid = rt.submit(run_dir, {**spec, "agent_cmd": first_cmd})
+    assert rt.wait(tid, timeout=30.0)["status"] == "succeeded"
+    log = run_dir / "agent_stdout.log"
+    err_log = run_dir / "agent_stderr.log"
+    assert log.read_text(encoding="utf-8").strip(), "第一次 attempt 应有 stdout 日志内容"
+    assert "OLD-STDERR-415" in err_log.read_text(encoding="utf-8"), "第一次 attempt 应有 stderr 日志内容"
+
+    # 第二次 attempt（同一 run_dir）：silent agent，无 stdout
+    silent = tmp_path / "silent_agent_415.py"
+    silent.write_text(
+        "import json, os\n"
+        "aligned = os.environ.get('AGENT_ALIGNED_MD_PATH') or ''\n"
+        "if aligned:\n"
+        "    open(aligned, 'w', encoding='utf-8').write(open(os.environ['AGENT_MD_PATH'], encoding='utf-8').read())\n"
+        "ledger = {'ledger_version': '1.0', 'spec_version': '2.2',"
+        " 'source_file': 'x.pdf', 'entries': []}\n"
+        "with open(os.environ['AGENT_LEDGER_PATH'], 'w', encoding='utf-8') as fh:\n"
+        "    json.dump(ledger, fh, ensure_ascii=False)\n",
+        encoding="utf-8",
+    )
+    tid = rt.submit(run_dir, {**spec, "agent_cmd": [sys.executable, str(silent)]})
+    assert rt.wait(tid, timeout=30.0)["status"] == "succeeded"
+    assert log.read_text(encoding="utf-8") == "", "第二次 attempt 无输出 → 日志必须清空，不得残留旧内容"
+    assert not err_log.exists(), "第二次 attempt 无 stderr → 上一次的 agent_stderr.log 必须被清掉"
+
+
 def test_wrapper_json_ndjson_flows_to_agent_stdout_log(tmp_path: Path):
     """Issue#395 O1（wrapper 形状）：AGENT_MD_AGENT_CMD = bash -c 'exec … --json …'，
     NDJSON 事件经 wrapper stdout 落 run 目录 agent_stdout.log，逐行可解析。"""

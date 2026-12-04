@@ -215,6 +215,16 @@ class AgentRuntime:
             ledger_path = Path(spec["ledger_path"])
             if ledger_path.exists():
                 ledger_path.unlink()  # 续跑不重判：旧账本先清，避免假成功
+            # Issue#415：同一 run_dir 重试复用目录——先清本次 attempt 的日志，
+            # 防止「本次无输出」时把上一次现场当成本次（旧日志=误导性伪现场）。
+            run_dir = Path(spec.get("run_dir") or ".")
+            for name in ("agent_stdout.log", "agent_stderr.log"):
+                try:
+                    (run_dir / name).unlink(missing_ok=True)
+                except OSError as exc:
+                    # 清理失败=旧日志可能残留成「本次现场」的误导来源，必须留痕
+                    logger.warning("[agent-runtime] task=%s 清理旧日志 %s 失败: %s",
+                                   task_id[:8], name, type(exc).__name__)
             proc = subprocess.run(  # noqa: S603 - 命令由运维配置（AGENT_MD_AGENT_CMD），非用户输入
                 record["cmd"],
                 cwd=str(spec.get("run_dir") or "."),
@@ -226,12 +236,14 @@ class AgentRuntime:
             # Issue#395 O1：agent stdout 落 run 目录 agent_stdout.log——wrapper 用
             # `dsh headless --json` 时即逐轮 NDJSON 事件流（step_start/step_end），
             # 离线可解析逐轮时间线；无输出=空文件（不伪造内容）。
+            # Issue#415：生产 wrapper 在 shell 内把 agent 输出重定向进同名日志
+            # （proc.stdout 为空），此时不得用空 stdout 覆写——否则 agent 崩溃现场
+            # 被收集器自己抹成 0 字节；proc.stderr 另落 agent_stderr.log。
             run_dir = Path(spec.get("run_dir") or ".")
             try:
-                run_dir.mkdir(parents=True, exist_ok=True)
-                (run_dir / "agent_stdout.log").write_bytes(_cap_stdout(proc.stdout))
+                _persist_agent_logs(run_dir, proc.stdout, proc.stderr)
             except OSError as exc:
-                logger.warning("[agent-runtime] task=%s agent_stdout.log 落盘失败: %s",
+                logger.warning("[agent-runtime] task=%s agent 日志落盘失败: %s",
                                task_id[:8], type(exc).__name__)
             _warn_if_not_ndjson(task_id, proc.stdout)
             ms = int((time.perf_counter() - started) * 1000)
@@ -260,12 +272,12 @@ class AgentRuntime:
         except subprocess.TimeoutExpired as exc:
             # Issue#395 O1 修订：超时路径也落 agent_stdout.log——TimeoutExpired.stdout
             # 携带部分输出，O1 的目标场景（长时/超时 run）最需要时间线。
+            # Issue#415：exc.stdout 为空（wrapper 自写日志）时保留现场，不覆写。
             run_dir = Path(spec.get("run_dir") or ".")
             try:
-                run_dir.mkdir(parents=True, exist_ok=True)
-                (run_dir / "agent_stdout.log").write_bytes(_cap_stdout(exc.stdout))
+                _persist_agent_logs(run_dir, exc.stdout, exc.stderr)
             except OSError as log_exc:
-                logger.warning("[agent-runtime] task=%s 超时路径 agent_stdout.log 落盘失败: %s",
+                logger.warning("[agent-runtime] task=%s 超时路径 agent 日志落盘失败: %s",
                                task_id[:8], type(log_exc).__name__)
             ms = int((time.perf_counter() - started) * 1000)
             self._fail(record, "AGENT_TIMEOUT",
@@ -286,6 +298,28 @@ class AgentRuntime:
         self._events.append(record["event_key"], "run_failed", stage=stage, code=code, ms=ms)
         logger.warning("[agent-runtime] task=%s failed code=%s %s",
                        record["task_id"][:8], code, message)
+
+
+def _persist_agent_logs(run_dir: Path, stdout: bytes | None, stderr: bytes | None) -> None:
+    """Issue#415：agent 日志落盘（成功/失败/超时三路共用）。
+
+    - ``stdout`` 非空 → 覆写 ``agent_stdout.log``（既有 #395 行为）；
+    - ``stdout`` 为空且文件不存在 → 建空文件（#395 口径：无输出=空文件，不伪造）；
+    - ``stdout`` 为空但文件**已存在** → 保留原内容：生产 wrapper 在 shell 内把
+      agent 输出重定向进同名日志，调度器拿到的 stdout 必然为空，覆写=把 agent
+      崩溃现场（dsh 真实报错）抹成 0 字节（``_run_task`` 开跑前已清上一次残留，
+      此处文件存在即本次 attempt 所写）；
+    - ``stderr`` 非空 → 落 ``agent_stderr.log``（wrapper 自身错误，不再静默丢弃）。
+    两个日志与同目录原文/账本同敏感级别，继承 run 目录生命周期。
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / "agent_stdout.log"
+    if stdout:
+        log_path.write_bytes(_cap_stdout(stdout))
+    elif not log_path.exists():
+        log_path.write_bytes(b"")
+    if stderr:
+        (run_dir / "agent_stderr.log").write_bytes(_cap_stdout(stderr))
 
 
 def _cap_stdout(stdout: bytes | None) -> bytes:
