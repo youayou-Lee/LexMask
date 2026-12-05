@@ -41,7 +41,7 @@ const PROFILE_A = {
   reasoning_effort: null,
   last_test: null,
   updated_at: '2026-12-05T00:00:00+00:00',
-  api_key_masked: '****efgh',
+  api_key_masked: '****1234',
   has_key: true,
 };
 const PROFILE_B = {
@@ -113,7 +113,7 @@ describe('Issue#419：LLM API 面板', () => {
   it('渲染列表：掩码 key、默认徽标、生效来源横幅（env 态）', async () => {
     renderPanel();
     await waitFor(() => expect(screen.getByTestId('llm-api-panel')).toBeTruthy());
-    expect(screen.getByTestId('llm-profile-key-pa').textContent).toBe('****efgh');
+    expect(screen.getByTestId('llm-profile-key-pa').textContent).toBe('****1234');
     expect(screen.queryByTestId('llm-profile-default-badge-pa')).toBeNull();
     expect(screen.getByTestId('llm-effective-source').textContent).toContain('部署环境变量');
     // 生效值与来源显示（①.5 分歧④）：模型名空 = 显示现役值与来源

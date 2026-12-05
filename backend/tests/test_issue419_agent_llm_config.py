@@ -54,7 +54,7 @@ def _profile(**kw) -> AgentLlmProfile:
         id="p1",
         name="千帆测试档",
         base_url="https://llm.example.com/anthropic/tokenplan",
-        api_key="sk-test-abcd1234efgh",
+        api_key="sk-test-abcd1234",
     )
     base.update(kw)
     return AgentLlmProfile(**base)
@@ -71,7 +71,7 @@ class TestStorage:
         save_llm_runtime(cfg)
         loaded = load_llm_runtime()
         assert loaded is not None
-        assert loaded.profiles[0].api_key == "sk-test-abcd1234efgh"  # 服务端明文在盘
+        assert loaded.profiles[0].api_key == "sk-test-abcd1234"  # 服务端明文在盘
         assert loaded.default_profile_id == "p1"
 
     def test_no_file_means_env_status_quo(self, data_dir):
@@ -83,7 +83,7 @@ class TestStorage:
         assert load_llm_runtime() is None
 
     def test_mask_key(self):
-        assert mask_key("sk-test-abcd1234efgh") == "****efgh"
+        assert mask_key("sk-test-abcd1234") == "****1234"
         assert mask_key("ab") == "**"
         assert mask_key("") == ""
 
@@ -158,7 +158,7 @@ class TestStorage:
         assert snap["source"] == "runtime"
         assert snap["model"] == "my-model-x" and snap["model_source"] == "profile"
         assert snap["max_tokens"] == 8192
-        assert snap["profile"]["api_key_masked"] == "****efgh"
+        assert snap["profile"]["api_key_masked"] == "****1234"
         assert "api_key" not in snap["profile"]  # 外发形状剥掉明文字段名
         assert "sk-test" not in json.dumps(snap["profile"])
 
@@ -217,7 +217,7 @@ def _hdr(client, who: str) -> dict[str, str]:
 
 def _create_profile(client, **kw) -> dict:
     body = dict(
-        name="档A", base_url="https://llm.example.com/anthropic", api_key="sk-test-abcd1234efgh",
+        name="档A", base_url="https://llm.example.com/anthropic", api_key="sk-test-abcd1234",
     )
     body.update(kw)
     resp = client.post("/api/v1/agent-md-llm/profiles", json=body, headers=_hdr(client, "root419"))
@@ -225,7 +225,7 @@ def _create_profile(client, **kw) -> dict:
     return resp.json()
 
 
-def _assert_no_key_text(obj, key="sk-test-abcd1234efgh"):
+def _assert_no_key_text(obj, key="sk-test-abcd1234"):
     assert key not in json.dumps(obj), "key 明文泄漏进 API 响应"
 
 
@@ -252,10 +252,10 @@ class TestApiContract:
     def test_create_masks_key_and_stores_plaintext(self, client, data_dir):
         created = self._create(client)
         _assert_no_key_text(created)
-        assert created["api_key_masked"] == "****efgh"
+        assert created["api_key_masked"] == "****1234"
         assert created["has_key"] is True
         on_disk = (data_dir / "agent_md_llm.json").read_text(encoding="utf-8")
-        assert "sk-test-abcd1234efgh" in on_disk  # 服务端明文在盘（掩码是 API 外发形状，盘上是原模型）
+        assert "sk-test-abcd1234" in on_disk  # 服务端明文在盘（掩码是 API 外发形状，盘上是原模型）
 
     def test_update_without_api_key_keeps_old(self, client, data_dir):
         created = self._create(client)
@@ -267,9 +267,9 @@ class TestApiContract:
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["name"] == "档A2"
-        assert resp.json()["api_key_masked"] == "****efgh"
+        assert resp.json()["api_key_masked"] == "****1234"
         disk = load_llm_runtime()
-        assert disk.profiles[0].api_key == "sk-test-abcd1234efgh"
+        assert disk.profiles[0].api_key == "sk-test-abcd1234"
 
     def test_update_with_new_key_replaces(self, client):
         created = self._create(client)
@@ -374,7 +374,7 @@ class TestApiContract:
         assert ("delete", "agent_md_llm") in actions
         assert ("clear", "agent_md_llm") in actions
         assert all(e["user"] == "root419" for e in recorded), "审计必须带操作者"
-        assert "sk-test-abcd1234efgh" not in json.dumps(recorded), "审计永无 key 明文（字段名不算，值算）"
+        assert "sk-test-abcd1234" not in json.dumps(recorded), "审计永无 key 明文（字段名不算，值算）"
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +438,7 @@ class TestProbe:
 
         body = dict(
             base_url="https://llm.example.com/anthropic/",
-            api_key="sk-test-abcd1234efgh",
+            api_key="sk-test-abcd1234",
             model="m-1",
         )
         body.update(kw)
@@ -459,7 +459,7 @@ class TestProbe:
         assert cap["url"] == "https://llm.example.com/anthropic/v1/messages"  # 尾斜杠归一
         assert cap["json"]["max_tokens"] == 1
         assert cap["json"]["model"] == "m-1"
-        assert cap["headers"]["x-api-key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert cap["headers"]["x-api-key"] == "sk-test-abcd1234"
         assert "anthropic-version" in cap["headers"]
 
     @pytest.mark.asyncio
@@ -532,7 +532,7 @@ class TestProbe:
         body = resp.json()
         assert body["ok"] is True
         # 服务端取存盘 key 发请求——前端从不回传
-        assert probe_env.captured["headers"]["x-api-key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert probe_env.captured["headers"]["x-api-key"] == "sk-test-abcd1234"
         # 最近测试结果落 profile（无 key）
         p = client.get("/api/v1/agent-md-llm", headers=_hdr(client, "root419")).json()["profiles"][0]
         assert p["last_test"]["ok"] is True
@@ -600,7 +600,7 @@ class TestSchedulerInjection:
         result, run_dir = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert probe["key"] == "sk-test-abcd1234"
         assert probe["base_url"] == "https://llm.example.com/anthropic/tokenplan"
         # run 目录证据（无 key）
         evidence = json.loads((run_dir / "agent_md_llm_effective.json").read_text(encoding="utf-8"))
@@ -611,15 +611,15 @@ class TestSchedulerInjection:
     def test_env_override_wins_over_parent_decoy(self, data_dir, tmp_path, monkeypatch):
         """C6（①.5）：诱饵法钉死「优先运行时配置（覆盖 os.environ）」——
         父进程 env 预置假值，子进程必须看到 profile 值且 ≠ 诱饵值。"""
-        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-parent-decoy-0000")  # public-tree-scan: ignore-line(api_key) 合成值
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-decoy-0000")
         monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://parent-decoy.example.com")
         save_llm_runtime(AgentLlmConfig(profiles=[_profile()], default_profile_id="p1"))
         wrapper = [sys.executable, str(_write_env_probe_agent(tmp_path))]
         result, run_dir = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
-        assert probe["key"] != "sk-parent-decoy-0000"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert probe["key"] == "sk-test-abcd1234"
+        assert probe["key"] != "sk-decoy-0000"
         assert probe["base_url"] == "https://llm.example.com/anthropic/tokenplan"
         assert probe["base_url"] != "https://parent-decoy.example.com"
 
@@ -645,7 +645,7 @@ class TestSchedulerInjection:
         with caplog.at_level(logging.DEBUG, logger="app.services.agent_runtime.scheduler"):
             result, _ = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
-        assert "sk-test-abcd1234efgh" not in caplog.text, "key 明文落进了调度器日志"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert "sk-test-abcd1234" not in caplog.text, "key 明文落进了调度器日志"
 
     def test_vendored_patch_untouched_after_overrides(self, data_dir, tmp_path):
         """A7（①.5）：vendored 原件 sha256 不变量——「模板+运行时替换」最容易被
@@ -711,7 +711,7 @@ class TestSchedulerInjection:
         result = rt.wait(task_id, timeout=30.0)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh", "在途 run 被配置删除影响（非逐 run 物化）"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert probe["key"] == "sk-test-abcd1234", "在途 run 被配置删除影响（非逐 run 物化）"
 
     def test_patch_swap_applied(self, data_dir, tmp_path):
         save_llm_runtime(AgentLlmConfig(
