@@ -700,17 +700,17 @@ class TestSchedulerInjection:
         from app.services.agent_runtime.scheduler import _swap_patch_arg
 
         quoted = ["bash", "-c", 'dsh headless --patch "/app/x/agent-profile-patch.yml" --json hi']
-        new, swapped = _swap_patch_arg(quoted, "/tmp/agent_md_llm.patch.yml")
-        assert swapped and '--patch "/tmp/agent_md_llm.patch.yml" --json hi' in new[2]
+        new, swapped = _swap_patch_arg(quoted, "/app/cache/agent_md_llm.patch.yml")
+        assert swapped and '--patch "/app/cache/agent_md_llm.patch.yml" --json hi' in new[2]
 
         single = ["bash", "-c", "dsh --patch '/app/x/agent-profile-patch.yml'"]
-        new, swapped = _swap_patch_arg(single, "/tmp/agent_md_llm.patch.yml")
-        assert swapped and "--patch '/tmp/agent_md_llm.patch.yml'" in new[2]
+        new, swapped = _swap_patch_arg(single, "/app/cache/agent_md_llm.patch.yml")
+        assert swapped and "--patch '/app/cache/agent_md_llm.patch.yml'" in new[2]
 
         inj = ["bash", "-c", "dsh --patch /app/x/agent-profile-patch.yml --json hi"]
-        new, swapped = _swap_patch_arg(inj, r"/tmp/\g<0>x/agent_md_llm.patch.yml")
-        new, swapped = _swap_patch_arg(inj, r"/tmp/\g<0>x/agent_md_llm.patch.yml")
-        assert swapped and r"/tmp/\g<0>x/agent_md_llm.patch.yml --json hi" in new[2]  # 组引用不被解释、后续参数不被吞
+        new, swapped = _swap_patch_arg(inj, r"/app/cache/\g<0>x/agent_md_llm.patch.yml")
+        new, swapped = _swap_patch_arg(inj, r"/app/cache/\g<0>x/agent_md_llm.patch.yml")
+        assert swapped and r"/app/cache/\g<0>x/agent_md_llm.patch.yml --json hi" in new[2]  # 组引用不被解释、后续参数不被吞
     def test_patch_swap_adjacent_argv_form_explicit(self, data_dir, tmp_path):
         """门⑥ M-3：相邻 argv wrapper 形态（--patch 与路径分列）显式换路断言。"""
         save_llm_runtime(AgentLlmConfig(
