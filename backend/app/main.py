@@ -35,6 +35,7 @@ from app.api import (
 )
 from app.api import agent_md as agent_md_api
 from app.api import agent_md_engine as agent_md_engine_api
+from app.api import agent_md_llm as agent_md_llm_api
 from app.api import audit as audit_api
 from app.api import auth as auth_api
 from app.api import docs as docs_api
@@ -517,6 +518,8 @@ app.include_router(model_config.router, prefix=settings.API_PREFIX, tags=["推�
 app.include_router(ner_backend.router, prefix=settings.API_PREFIX, tags=["文本NER后端"], dependencies=[Depends(require_super_admin)])
 # Issue#375：供料脱敏引擎运行时配置（skill|local）——super_admin only，不设用户面切换入口
 app.include_router(agent_md_engine_api.router, prefix=settings.API_PREFIX, tags=["供料脱敏引擎"], dependencies=[Depends(require_super_admin)])
+# Issue#419：供料引擎 LLM API 运行时配置（多 profile + 连通测试）——super_admin only，key write-only
+app.include_router(agent_md_llm_api.router, prefix=settings.API_PREFIX, tags=["供料引擎LLM配置"], dependencies=[Depends(require_super_admin)])
 app.include_router(admin.router, prefix=settings.API_PREFIX, tags=["管理控制台"], dependencies=[Depends(require_super_admin)])
 app.include_router(presets.router, prefix=settings.API_PREFIX, tags=["识别配置预设"], dependencies=[Depends(require_auth)])
 app.include_router(word_pools.router, prefix=settings.API_PREFIX, tags=["替换词池"], dependencies=[Depends(require_auth)])
