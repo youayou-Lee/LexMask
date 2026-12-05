@@ -73,8 +73,27 @@ async def probe_anthropic(*, base_url: str, api_key: str, model: str, timeout_se
         except ValueError:
             echo = None
         return ProbeResult(ok=True, latency_ms=latency_ms, model_echo=echo, message="连通正常")
-    if resp.status_code in (401, 403):
-        return _error("KEY_INVALID", f"key 无效或无权限（HTTP {resp.status_code}）", latency_ms)
+    if resp.status_code == 401:
+        return _error("KEY_INVALID", "key 无效或无权限（HTTP 401）", latency_ms)
+    if resp.status_code == 403:
+        # ①.5 分歧⑨（D5 实证 2026-12-05）：qianfan 对不支持的模型回 **403**（非 404），
+        # 响应体含 token_plan_person_model_not_supported / "does not support … model"；
+        # 须按响应体分流，否则「错模型名」被误报成「key 无效」。
+        try:
+            body = resp.text.lower()
+        except Exception:  # noqa: BLE001 - 读不出 body 按权限问题处理
+            body = ""
+        model_markers = (
+            "model_not_supported",
+            "model_not_found",
+            "does not support",
+            "not support",
+            "does not exist",
+            "unknown model",
+        )
+        if any(m in body for m in model_markers):
+            return _error("MODEL_NOT_FOUND", "模型不存在或该端点不支持此模型（HTTP 403）", latency_ms)
+        return _error("KEY_INVALID", "key 无效或无权限（HTTP 403）", latency_ms)
     if resp.status_code == 404:
         return _error("MODEL_NOT_FOUND", "模型不存在或端点路径不对（HTTP 404）", latency_ms)
     if resp.status_code == 429:

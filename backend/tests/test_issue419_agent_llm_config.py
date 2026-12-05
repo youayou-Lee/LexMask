@@ -466,12 +466,35 @@ class TestProbe:
     async def test_error_code_mapping(self, probe_env):
         from app.services.agent_llm_probe import probe_anthropic
 
-        for status, code in [(401, "KEY_INVALID"), (403, "KEY_INVALID"), (404, "MODEL_NOT_FOUND"), (400, "BAD_REQUEST"), (429, "RATE_LIMITED"), (502, "PROVIDER_ERROR")]:
+        for status, code in [(401, "KEY_INVALID"), (404, "MODEL_NOT_FOUND"), (400, "BAD_REQUEST"), (429, "RATE_LIMITED"), (502, "PROVIDER_ERROR")]:
             probe_env.response = _FakeResponse(status_code=status, payload={"error": {"message": "boom"}})
             result = await probe_anthropic(base_url="https://x.com", api_key="k", model="m")
             assert result.ok is False
             assert result.error_code == code, f"{status} -> {result.error_code}"
             assert result.message
+
+    @pytest.mark.asyncio
+    async def test_403_body_disambiguates_model_vs_key(self, probe_env):
+        """①.5 分歧⑨处置（D5 实证 2026-12-05）：qianfan 对不支持模型回 403（非 404），
+        须按响应体分流——否则错模型名被误报「key 无效」。"""
+        from app.services.agent_llm_probe import probe_anthropic
+
+        class _TextResponse:
+            def __init__(self, status_code, text):
+                self.status_code = status_code
+                self.text = text
+
+            def json(self):
+                return {}
+
+
+        probe_env.response = _TextResponse(403, '{"error": {"code": "token_plan_person_model_not_supported", "message": "The current model does not support Token Plan Person"}}')
+        result = await probe_anthropic(base_url="https://x.com", api_key="k", model="bad-model")
+        assert result.error_code == "MODEL_NOT_FOUND", result
+
+        probe_env.response = _TextResponse(403, '{"error": {"code": "invalid_iam_token"}}')
+        result = await probe_anthropic(base_url="https://x.com", api_key="k", model="m")
+        assert result.error_code == "KEY_INVALID", result
 
     @pytest.mark.asyncio
     async def test_timeout_and_network(self, probe_env):
