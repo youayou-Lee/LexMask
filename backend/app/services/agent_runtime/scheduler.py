@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -68,6 +69,13 @@ class UnknownTaskError(AgentRuntimeError):
         super().__init__(f"未知 task_id: {task_id}", code="UNKNOWN_TASK")
 
 
+class AgentConfigError(AgentRuntimeError):
+    """Issue#419：运行时 LLM 配置无法按声明生效——显式失败，不静默用错配置。"""
+
+    def __init__(self, message: str):
+        super().__init__(message, code="AGENT_CONFIG_ERROR")
+
+
 def resolve_agent_cmd(spec: dict[str, Any]) -> list[str]:
     """命令三级解析：spec.agent_cmd > settings.AGENT_MD_AGENT_CMD > 未配置。
 
@@ -98,8 +106,11 @@ def _split_cmd(raw: str) -> list[str]:
     return shlex.split(raw)
 
 
-def _agent_env(spec: dict[str, Any]) -> dict[str, str]:
+def _agent_env(spec: dict[str, Any], overrides: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
+    # Issue#419：活跃 LLM profile 的 key/端点逐 run 覆盖（最后写，赢过 os.environ）
+    if overrides:
+        env.update(overrides)
     env["AGENT_LEDGER_PATH"] = str(spec["ledger_path"])
     env["AGENT_MD_PATH"] = str(spec.get("md_path") or "")
     env["AGENT_RUN_DIR"] = str(spec.get("run_dir") or "")
@@ -111,6 +122,87 @@ def _agent_env(spec: dict[str, Any]) -> dict[str, str]:
     env["AGENT_PAGE_IMAGES_DIR"] = str(spec.get("page_images_dir") or "")
     env["AGENT_ALIGNED_MD_PATH"] = str(spec.get("aligned_md_path") or "")
     return env
+
+
+# Issue#419：vendored patch 的 --patch 参数形态（与路径同串或相邻 argv 两种 wrapper 写法）
+_PATCH_ARG_INLINE_RE = re.compile(r"--patch\s+\S*agent-profile-patch\.yml(?=[\s\"']|\Z)")
+
+
+def _swap_patch_arg(cmd: list[str], new_path: str) -> tuple[list[str], bool]:
+    """把 cmd 里指向 vendored patch 的 ``--patch`` 参数换指到本次 run 的生成 patch。
+
+    覆盖两种 wrapper 形态：``--patch <path>`` 与路径同串（生产 wrapper 的大
+    ``bash -c`` 串）、``--patch`` 与路径相邻两个 argv。找不到 vendored patch
+    形态 → ``(原 cmd, False)``，由调用方 fail-closed（不静默用错模型）。
+    """
+    swapped = False
+    out: list[str] = []
+    for part in cmd:
+        new_part, n = _PATCH_ARG_INLINE_RE.subn(f"--patch {new_path}", part)
+        if n:
+            swapped = True
+        out.append(new_part)
+    if not swapped:
+        for i, part in enumerate(out):
+            if part.strip() == "--patch" and i + 1 < len(out) and out[i + 1].endswith("agent-profile-patch.yml"):
+                out[i + 1] = new_path
+                swapped = True
+                break
+    return out, swapped
+
+
+def _apply_llm_profile(record: dict[str, Any]) -> None:
+    """Issue#419：活跃 LLM profile 逐 run 注入（免重启）。
+
+    无运行时配置 → 什么都不动（现状逐字节兼容）。有活跃 profile：
+      1. ``DEEPSEEK_API_KEY/BASE_URL`` 覆盖 env（存 ``record["env_overrides"]``）；
+      2. 模型/maxTokens/effort 有覆盖 → 生成 patch 落 run 目录并换 ``--patch``
+         指向；wrapper 无 patch 通道 → ``AgentConfigError``（不静默用错模型）；
+      3. 生效摘要（永无 key）落 run 目录 ``agent_md_llm_effective.json`` 作
+         job 级证据（验收 #1：run 目录 wrapper/patch 可证）。
+    """
+    from app.core.agent_llm_runtime import (
+        EFFECTIVE_SUMMARY_NAME,
+        RUNTIME_PATCH_NAME,
+        effective_summary,
+        render_patch,
+        resolve_active_profile,
+    )
+
+    profile = resolve_active_profile()
+    if profile is None:
+        return
+    record["env_overrides"] = {
+        "DEEPSEEK_API_KEY": profile.api_key,
+        "DEEPSEEK_BASE_URL": profile.base_url,
+    }
+    run_dir = Path(str(record["spec"].get("run_dir") or "."))
+    patch_text = render_patch(profile)
+    patch_written = False
+    if patch_text is not None:
+        patch_path = run_dir / RUNTIME_PATCH_NAME
+        patch_path.write_text(patch_text, encoding="utf-8")
+        new_cmd, swapped = _swap_patch_arg(record["cmd"], str(patch_path))
+        if not swapped:
+            raise AgentConfigError(
+                "LLM profile 声明了模型/推理参数覆盖，但 wrapper 命令里找不到 "
+                "--patch agent-profile-patch.yml 通道——拒绝静默用错模型，请检查 AGENT_MD_AGENT_CMD"
+            )
+        record["cmd"] = new_cmd
+        patch_written = True
+    summary = effective_summary(profile, patch=patch_written)
+    try:
+        (run_dir / EFFECTIVE_SUMMARY_NAME).write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    except OSError as exc:
+        # 证据落盘失败不阻断任务本身，但要留痕（观测面）
+        logger.warning("[agent-runtime] task=%s LLM 生效摘要落盘失败: %s",
+                       record["task_id"][:8], type(exc).__name__)
+    logger.info(
+        "[agent-runtime] task=%s LLM profile=%s applied (patch=%s)",
+        record["task_id"][:8], profile.id, patch_written,
+    )
 
 
 class AgentRuntime:
@@ -212,6 +304,9 @@ class AgentRuntime:
         stage = record["stage"]
         started = time.perf_counter()
         try:
+            # Issue#419：活跃 LLM profile 逐 run 注入（env 覆盖 + 可选 patch 换路）。
+            # 无运行时配置 = 完全不动（现状逐字节兼容）；配置无法按声明生效 = fail-closed。
+            _apply_llm_profile(record)
             ledger_path = Path(spec["ledger_path"])
             if ledger_path.exists():
                 ledger_path.unlink()  # 续跑不重判：旧账本先清，避免假成功
@@ -228,7 +323,7 @@ class AgentRuntime:
             proc = subprocess.run(  # noqa: S603 - 命令由运维配置（AGENT_MD_AGENT_CMD），非用户输入
                 record["cmd"],
                 cwd=str(spec.get("run_dir") or "."),
-                env=_agent_env(spec),
+                env=_agent_env(spec, overrides=record.get("env_overrides")),
                 capture_output=True,
                 timeout=float(spec.get("timeout_sec") or 1800.0),
                 check=False,
@@ -269,6 +364,11 @@ class AgentRuntime:
             self._events.append(record["event_key"], "stage_done", stage=stage, entries=count, ms=ms)
             self._events.append(record["event_key"], "run_done", stage=stage, entries=count, ms=ms)
             logger.info("[agent-runtime] task=%s stage=%s entries=%d ms=%d", task_id[:8], stage, count, ms)
+        except AgentConfigError as exc:
+            # Issue#419：运行时 LLM 配置无法按声明生效（如 wrapper 无 patch 通道）——
+            # 显式失败，不静默用错模型；消息已可读，直接落账。
+            ms = int((time.perf_counter() - started) * 1000)
+            self._fail(record, exc.code, str(exc), stage=stage, ms=ms)
         except subprocess.TimeoutExpired as exc:
             # Issue#395 O1 修订：超时路径也落 agent_stdout.log——TimeoutExpired.stdout
             # 携带部分输出，O1 的目标场景（长时/超时 run）最需要时间线。
