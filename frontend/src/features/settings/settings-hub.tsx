@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useT } from '@/i18n';
+import { useAuth } from '@/features/auth/auth-context';
 import { useUiTheme } from '@/theme/ui-theme';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import { EntityTypeDialog } from './components/entity-type-dialog';
 import { PipelineConfigPanel } from './components/pipeline-config';
 import { RedactionList } from './redaction-list';
 import { WordPoolsSettings } from './word-pools';
+import { LlmApiPanel } from './llm-api-panel';
 
 // Issue#262 D3：/settings 单入口三页签。`tab` 与 URL `?tab=` 双向同步，
 // 缺省页签 types 不占 URL 参数（与 use-history-data 的「all → delete 参数」惯例一致）。
@@ -25,16 +27,22 @@ import { WordPoolsSettings } from './word-pools';
 // ③ loadError Alert 跟着数据走（只在 types 页签渲染，redaction/words 各有自己的失败态）。
 // Radix TabsContent inactive 卸载 = 每次激活 types 才挂载面板并请求；
 // 再进入重取 + 面板内 spinner 是有意拍板（钉在 use-entity-types.roundtrip.test.tsx A7）。
-type HubTab = 'types' | 'redaction' | 'words';
+// Issue#419：llm 页签仅 super_admin 渲染（API 侧 require_super_admin 兜底）；
+// 非超管 URL 直带 ?tab=llm 也回落 types（不渲染受限面板）。
+type HubTab = 'types' | 'redaction' | 'words' | 'llm';
 
-function readHubTab(raw: string | null): HubTab {
-  return raw === 'redaction' || raw === 'words' ? raw : 'types';
+function readHubTab(raw: string | null, isAdmin: boolean): HubTab {
+  if (raw === 'redaction' || raw === 'words') return raw;
+  if (raw === 'llm' && isAdmin) return 'llm';
+  return 'types';
 }
 
 export function SettingsHub() {
   const t = useT();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = readHubTab(searchParams.get('tab'));
+  // Issue#419：供料 LLM 页签 super_admin only（API 侧已有 require_super_admin 兜底）。
+  const isAdmin = Boolean(useAuth().status?.is_super_admin);
+  const activeTab = readHubTab(searchParams.get('tab'), isAdmin);
   // Issue#355 iOS 重置：ds 下渲染大标题页头（真稿 ios-settings .page-head；
   // classic 无此 DOM）。页签共用 iOS 分段样式（ios-segmented，样式仅 ds 生效）。
   const dsMode = useUiTheme((s) => s.theme) === 'ds';
@@ -84,6 +92,15 @@ export function SettingsHub() {
             >
               {t('settings.tab.words')}
             </TabsTrigger>
+            {isAdmin && (
+              <TabsTrigger
+                value="llm"
+                className="whitespace-nowrap"
+                data-testid="settings-tab-llm"
+              >
+                {t('settings.tab.llm')}
+              </TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent
@@ -108,6 +125,13 @@ export function SettingsHub() {
             className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           >
             <WordPoolsSettings />
+          </TabsContent>
+
+          <TabsContent
+            value="llm"
+            className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-auto"
+          >
+            <LlmApiPanel />
           </TabsContent>
         </Tabs>
       </div>

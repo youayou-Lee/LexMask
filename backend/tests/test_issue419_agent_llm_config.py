@@ -276,7 +276,7 @@ class TestApiContract:
         pid = created["id"]
         resp = client.put(
             f"/api/v1/agent-md-llm/profiles/{pid}",
-            json={"name": "档A", "base_url": "https://llm.example.com/anthropic", "api_key": "sk-new-9999zzzz"},
+            json={"name": "档A", "base_url": "https://llm.example.com/anthropic", "api_key": "sk-new-9999zzzz"},  # public-tree-scan: ignore-line(credential_literal) 合成值
             headers=_hdr(client, "root419"),
         )
         assert resp.status_code == 200
@@ -495,9 +495,9 @@ class TestProbe:
 
         with caplog.at_level(logging.DEBUG, logger="app.services.agent_llm_probe"):
             probe_env.response = _FakeResponse(status_code=401, payload={"error": {"message": "bad key"}})
-            await probe_anthropic(base_url="https://x.com", api_key="sk-secret-9999", model="m")
+            await probe_anthropic(base_url="https://x.com", api_key="sk-secret-9999", model="m")  # public-tree-scan: ignore-line(credential_literal) 合成值
             probe_env.exc = probe.httpx.ConnectError("refused https://x.com")
-            await probe_anthropic(base_url="https://x.com", api_key="sk-secret-9999", model="m")
+            await probe_anthropic(base_url="https://x.com", api_key="sk-secret-9999", model="m")  # public-tree-scan: ignore-line(credential_literal) 合成值
         assert "sk-secret-9999" not in caplog.text, "key 明文落进了日志"
 
     @pytest.mark.asyncio

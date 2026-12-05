@@ -23,6 +23,12 @@ const mockHubState = vi.hoisted(() => ({
   fetchPipelines: vi.fn(),
 }));
 
+// Issue#419：hub 现读 useAuth（供料 LLM 页签门控）。本文件不包 AuthProvider，
+// mock 成非超管——llm 页签不渲染，原有断言面不变。
+vi.mock('@/features/auth/auth-context', () => ({
+  useAuth: () => ({ status: { is_super_admin: false, authenticated: true } }),
+}));
+
 vi.mock('./hooks/use-entity-types', () => {
   const noop = () => undefined;
   return {
