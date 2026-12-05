@@ -59,6 +59,14 @@ class DraftTestIn(BaseModel):
     model: str = ""
 
 
+class ProfileTestOverrideIn(BaseModel):
+    """门⑥ I-2：档级测试的草稿覆盖——key 永远用存盘值，端点/模型可用
+    编辑中尚未保存的草稿值（否则「改完端点先测试」测的是旧端点，误导保存）。"""
+
+    base_url: str | None = None
+    model: str | None = None
+
+
 def _require_base_url(v: str) -> str:
     v = (v or "").strip().rstrip("/")
     if not v.startswith(("http://", "https://")):
@@ -213,16 +221,31 @@ async def test_draft(body: DraftTestIn, subject: str = Depends(require_super_adm
 
 
 @router.post("/profiles/{pid}/test")
-async def test_profile(pid: str, subject: str = Depends(require_super_admin)):
-    """测存盘 profile——服务端自己取 key，前端从不回传。"""
+async def test_profile(
+    pid: str,
+    body: ProfileTestOverrideIn | None = None,
+    subject: str = Depends(require_super_admin),
+):
+    """测存盘 profile——服务端自己取 key，前端从不回传。
+
+    门⑥ I-2：``body`` 可带编辑中的草稿 base_url/model（覆盖存盘值参与测试，
+    key 仍用存盘值），「改完端点先测试」测的才是新端点。
+    """
     from app.services.agent_llm_probe import probe_anthropic
 
     cfg = _load_or_empty()
     profile = _find(cfg, pid)
     if not profile.complete_for_activation():
         raise HTTPException(status_code=422, detail="该 profile 缺少 api_key 或 base_url，无法测试")
+    base_url = profile.base_url
+    model = profile.model.strip()
+    if body is not None:
+        if body.base_url is not None:
+            base_url = _require_base_url(body.base_url)
+        if body.model is not None:
+            model = body.model.strip()
     result = await probe_anthropic(
-        base_url=profile.base_url, api_key=profile.api_key, model=profile.model.strip(),
+        base_url=base_url, api_key=profile.api_key, model=model,
     )
     # 最近测试结果随 profile 持久化（结果形状永无 key）
     profile.last_test = {**result.to_dict(), "tested_at": _utc_now_iso()}

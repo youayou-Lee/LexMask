@@ -99,8 +99,12 @@ export async function testLlmDraft(body: {
   return post<LlmProbeResponse>('/agent-md-llm/test', body);
 }
 
-export async function testLlmProfile(id: string): Promise<LlmProbeResponse> {
-  return post<LlmProbeResponse>(`/agent-md-llm/profiles/${encodeURIComponent(id)}/test`, {});
+/** 门⑥ I-2：overrides 可带编辑中的草稿 base_url/model（key 永远用存盘值）。 */
+export async function testLlmProfile(
+  id: string,
+  overrides?: { base_url?: string; model?: string },
+): Promise<LlmProbeResponse> {
+  return post<LlmProbeResponse>(`/agent-md-llm/profiles/${encodeURIComponent(id)}/test`, overrides ?? {});
 }
 
 export async function clearLlmRuntime(): Promise<{ ok: boolean; source: string; message: string }> {

@@ -497,6 +497,16 @@ class TestProbe:
         assert result.error_code == "KEY_INVALID", result
 
     @pytest.mark.asyncio
+    async def test_error_body_string_form_no_500(self, probe_env):
+        """门⑥ M-2：供应商 error 字段可能是字符串（非 dict）——判型防 AttributeError。"""
+        from app.services.agent_llm_probe import probe_anthropic
+
+        probe_env.response = _FakeResponse(status_code=400, payload={"error": "plain string error"})
+        result = await probe_anthropic(base_url="https://x.com", api_key="k", model="m")
+        assert result.ok is False and result.error_code == "BAD_REQUEST"
+        assert "plain string error" in (result.message or "")
+
+    @pytest.mark.asyncio
     async def test_timeout_and_network(self, probe_env):
         import app.services.agent_llm_probe as probe
         from app.services.agent_llm_probe import probe_anthropic
@@ -522,6 +532,22 @@ class TestProbe:
             probe_env.exc = probe.httpx.ConnectError("refused https://x.com")
             await probe_anthropic(base_url="https://x.com", api_key="sk-secret-9999", model="m")  # public-tree-scan: ignore-line(credential_literal) 合成值
         assert "sk-secret-9999" not in caplog.text, "key 明文落进了日志"
+
+    @pytest.mark.asyncio
+    async def test_profile_test_accepts_draft_overrides(self, client, probe_env):
+        """门⑥ I-2：档级测试带草稿 base_url/model——key 用存盘值，端点用草稿值。"""
+        created = _create_profile(client)
+        pid = created["id"]
+        resp = client.post(
+            f"/api/v1/agent-md-llm/profiles/{pid}/test",
+            json={"base_url": "https://draft.example.com/anthropic", "model": "draft-model"},
+            headers=_hdr(client, "root419"),
+        )
+        assert resp.status_code == 200, resp.text
+        cap = probe_env.captured
+        assert cap["url"] == "https://draft.example.com/anthropic/v1/messages"  # 草稿端点
+        assert cap["json"]["model"] == "draft-model"  # 草稿模型
+        assert cap["headers"]["x-api-key"] == "sk-test-abcd1234"  # key 存盘值
 
     @pytest.mark.asyncio
     async def test_profile_level_test_uses_stored_key(self, client, probe_env):
@@ -667,6 +693,37 @@ class TestSchedulerInjection:
         assert result["status"] == "succeeded", result.get("error")
         after = hashlib.sha256(vendored.read_bytes()).hexdigest()
         assert before == after, "vendored patch 原件被改写"
+
+    def test_swap_patch_arg_preserves_quotes_and_literal_dollar(self):
+        """门⑥ I-1/M-1：带引号路径必须保留引号（残留尾引号会吞掉后续参数）；
+        替换必须走 lambda（路径含 \\g<0> 等序列不得被 re 当组引用解释）。"""
+        from app.services.agent_runtime.scheduler import _swap_patch_arg
+
+        quoted = ["bash", "-c", 'dsh headless --patch "/app/x/agent-profile-patch.yml" --json hi']
+        new, swapped = _swap_patch_arg(quoted, "/tmp/agent_md_llm.patch.yml")
+        assert swapped and '--patch "/tmp/agent_md_llm.patch.yml" --json hi' in new[2]
+
+        single = ["bash", "-c", "dsh --patch '/app/x/agent-profile-patch.yml'"]
+        new, swapped = _swap_patch_arg(single, "/tmp/agent_md_llm.patch.yml")
+        assert swapped and "--patch '/tmp/agent_md_llm.patch.yml'" in new[2]
+
+        inj = ["bash", "-c", "dsh --patch /app/x/agent-profile-patch.yml --json hi"]
+        new, swapped = _swap_patch_arg(inj, r"/tmp/\g<0>x/agent_md_llm.patch.yml")
+        new, swapped = _swap_patch_arg(inj, r"/tmp/\g<0>x/agent_md_llm.patch.yml")
+        assert swapped and r"/tmp/\g<0>x/agent_md_llm.patch.yml --json hi" in new[2]  # 组引用不被解释、后续参数不被吞
+    def test_patch_swap_adjacent_argv_form_explicit(self, data_dir, tmp_path):
+        """门⑥ M-3：相邻 argv wrapper 形态（--patch 与路径分列）显式换路断言。"""
+        save_llm_runtime(AgentLlmConfig(
+            profiles=[_profile(model="my-model-x", max_tokens=8192)], default_profile_id="p1",
+        ))
+        wrapper = [sys.executable, str(_write_env_probe_agent(tmp_path)), "--patch", f"/app/x/{PATCH_BASENAME}"]
+        result, run_dir = _run_fake(tmp_path, wrapper)
+        assert result["status"] == "succeeded", result.get("error")
+        probe = json.loads((run_dir / "probe.json").read_text())
+        argv = probe["argv"]
+        new_path = argv[argv.index("--patch") + 1]
+        assert Path(new_path).name == RUNTIME_PATCH_NAME
+        assert "my-model-x" in Path(new_path).read_text(encoding="utf-8")
 
     def test_inflight_run_uses_materialized_config(self, data_dir, tmp_path):
         """C7（①.5）：在途任务隔离——run 起后删配置，本次 run 用已物化的

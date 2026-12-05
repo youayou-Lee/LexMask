@@ -169,6 +169,9 @@ def render_patch(profile: AgentLlmProfile) -> str | None:
         f"    maxTokens: {max_tokens}",
         "    models:",
         f"      - id: {model}",
+        # 门⑥ M-4 注记：catalog name 用模型 id（展示名缺失时的退化，dsh 仅展示用）；
+        # vendored 原件含第二个 llm-deepseek 同 id 块（dsh 按「同 id 后块覆盖」合并），
+        # 生成 patch 单块直书终值，语义等价；两处偏差已确认，改动前须对照 dsh 合并语义。
         f"        name: {model}",
         "        contextWindow: 1000000",
         f"        maxTokens: {max_tokens}",

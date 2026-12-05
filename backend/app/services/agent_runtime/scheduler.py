@@ -124,21 +124,28 @@ def _agent_env(spec: dict[str, Any], overrides: dict[str, str] | None = None) ->
     return env
 
 
-# Issue#419：vendored patch 的 --patch 参数形态（与路径同串或相邻 argv 两种 wrapper 写法）
-_PATCH_ARG_INLINE_RE = re.compile(r"--patch\s+\S*agent-profile-patch\.yml(?=[\s\"']|\Z)")
+# Issue#419：vendored patch 的 --patch 参数形态（与路径同串或相邻 argv 两种 wrapper 写法）。
+# 门⑥ I-1：路径可被引号包裹（wrapper 是部署侧配置，引号与否不受本仓控制）——
+# 引号必须并入捕获并在替换时原样保留，否则残留尾引号把后续参数吞进未闭合引号。
+_PATCH_ARG_INLINE_RE = re.compile(r'(?P<head>--patch\s+)(?P<q>["\']?)(?P<path>\S*agent-profile-patch\.yml)(?P=q)')
 
 
 def _swap_patch_arg(cmd: list[str], new_path: str) -> tuple[list[str], bool]:
     """把 cmd 里指向 vendored patch 的 ``--patch`` 参数换指到本次 run 的生成 patch。
 
     覆盖两种 wrapper 形态：``--patch <path>`` 与路径同串（生产 wrapper 的大
-    ``bash -c`` 串）、``--patch`` 与路径相邻两个 argv。找不到 vendored patch
-    形态 → ``(原 cmd, False)``，由调用方 fail-closed（不静默用错模型）。
+    ``bash -c`` 串，含可选引号包裹）、``--patch`` 与路径相邻两个 argv。
+    找不到 vendored patch 形态 → ``(原 cmd, False)``，由调用方 fail-closed
+    （不静默用错模型）。门⑥ M-1：替换必须走 lambda——替换串若直接拼路径，
+    路径含 ``\\g<0>`` 等序列会被 re 当组引用解释。
     """
     swapped = False
     out: list[str] = []
     for part in cmd:
-        new_part, n = _PATCH_ARG_INLINE_RE.subn(f"--patch {new_path}", part)
+        new_part, n = _PATCH_ARG_INLINE_RE.subn(
+            lambda m, _p=new_path: f'{m.group("head")}{m.group("q")}{_p}{m.group("q")}',
+            part,
+        )
         if n:
             swapped = True
         out.append(new_part)

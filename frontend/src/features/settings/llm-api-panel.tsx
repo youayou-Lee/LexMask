@@ -211,9 +211,11 @@ export function LlmApiPanel() {
     }
     setDraftTesting(true);
     setDraftTest(null);
+    // 门⑥ I-2：编辑态 key 留空 → 测存盘 key + **草稿 base_url/model 覆盖**
+    //（否则改完端点先测试会测旧端点，误导保存坏配置）
     const action =
       form.id !== null && !api_key
-        ? testLlmProfile(form.id) // 编辑态 key 留空 → 测存盘 key
+        ? testLlmProfile(form.id, { base_url, model: form.model.trim() })
         : testLlmDraft({ base_url, api_key, model: form.model.trim() });
     void action
       .then(setDraftTest)

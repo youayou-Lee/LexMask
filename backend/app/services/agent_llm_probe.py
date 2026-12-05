@@ -101,9 +101,11 @@ async def probe_anthropic(*, base_url: str, api_key: str, model: str, timeout_se
     if resp.status_code >= 500:
         return _error("PROVIDER_ERROR", f"供应商服务端错误（HTTP {resp.status_code}）", latency_ms)
     # 400 等：协议/参数被拒——尽量透出供应商的人话（截断+清洗，不含 key）
+    # 门⑥ M-2：error 可能是字符串而非 dict（各家网关形状不一），判型防 AttributeError→500
     provider_msg = ""
     try:
-        provider_msg = str(resp.json().get("error", {}).get("message") or "")
+        err = resp.json().get("error")
+        provider_msg = str(err.get("message") or err) if isinstance(err, dict) else str(err or "")
     except ValueError:
         provider_msg = ""
     detail = sanitize_text(provider_msg, limit=160) if provider_msg else f"HTTP {resp.status_code}"

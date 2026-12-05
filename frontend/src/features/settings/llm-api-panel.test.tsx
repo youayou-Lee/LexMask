@@ -203,7 +203,12 @@ describe('Issue#419：LLM API 面板', () => {
     fireEvent.click(screen.getByTestId('llm-profile-edit-pa'));
     await waitFor(() => expect(screen.getByTestId('llm-draft-test')).toBeTruthy());
     fireEvent.click(screen.getByTestId('llm-draft-test'));
-    await waitFor(() => expect(apiMock.testLlmProfile).toHaveBeenCalledWith('pa'));
+    await waitFor(() =>
+      expect(apiMock.testLlmProfile).toHaveBeenCalledWith('pa', {
+        base_url: 'https://llm.example.com/anthropic',
+        model: '',
+      }),
+    ); // 门⑥ I-2：草稿 base_url/model 随测
     expect(apiMock.testLlmDraft).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByTestId('llm-draft-test-result').textContent).toContain('连通正常'));
   });
