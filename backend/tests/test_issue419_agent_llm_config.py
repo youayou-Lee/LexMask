@@ -459,7 +459,7 @@ class TestProbe:
         assert cap["url"] == "https://llm.example.com/anthropic/v1/messages"  # 尾斜杠归一
         assert cap["json"]["max_tokens"] == 1
         assert cap["json"]["model"] == "m-1"
-        assert cap["headers"]["x-api-key"] == "sk-test-abcd1234efgh"
+        assert cap["headers"]["x-api-key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
         assert "anthropic-version" in cap["headers"]
 
     @pytest.mark.asyncio
@@ -532,7 +532,7 @@ class TestProbe:
         body = resp.json()
         assert body["ok"] is True
         # 服务端取存盘 key 发请求——前端从不回传
-        assert probe_env.captured["headers"]["x-api-key"] == "sk-test-abcd1234efgh"
+        assert probe_env.captured["headers"]["x-api-key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
         # 最近测试结果落 profile（无 key）
         p = client.get("/api/v1/agent-md-llm", headers=_hdr(client, "root419")).json()["profiles"][0]
         assert p["last_test"]["ok"] is True
@@ -600,7 +600,7 @@ class TestSchedulerInjection:
         result, run_dir = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh"
+        assert probe["key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
         assert probe["base_url"] == "https://llm.example.com/anthropic/tokenplan"
         # run 目录证据（无 key）
         evidence = json.loads((run_dir / "agent_md_llm_effective.json").read_text(encoding="utf-8"))
@@ -611,15 +611,15 @@ class TestSchedulerInjection:
     def test_env_override_wins_over_parent_decoy(self, data_dir, tmp_path, monkeypatch):
         """C6（①.5）：诱饵法钉死「优先运行时配置（覆盖 os.environ）」——
         父进程 env 预置假值，子进程必须看到 profile 值且 ≠ 诱饵值。"""
-        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-parent-decoy-0000")
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-parent-decoy-0000")  # public-tree-scan: ignore-line(api_key) 合成值
         monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://parent-decoy.example.com")
         save_llm_runtime(AgentLlmConfig(profiles=[_profile()], default_profile_id="p1"))
         wrapper = [sys.executable, str(_write_env_probe_agent(tmp_path))]
         result, run_dir = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh"
-        assert probe["key"] != "sk-parent-decoy-0000"
+        assert probe["key"] == "sk-test-abcd1234efgh"  # public-tree-scan: ignore-line(api_key) 合成值
+        assert probe["key"] != "sk-parent-decoy-0000"  # public-tree-scan: ignore-line(api_key) 合成值
         assert probe["base_url"] == "https://llm.example.com/anthropic/tokenplan"
         assert probe["base_url"] != "https://parent-decoy.example.com"
 
@@ -645,7 +645,7 @@ class TestSchedulerInjection:
         with caplog.at_level(logging.DEBUG, logger="app.services.agent_runtime.scheduler"):
             result, _ = _run_fake(tmp_path, wrapper)
         assert result["status"] == "succeeded", result.get("error")
-        assert "sk-test-abcd1234efgh" not in caplog.text, "key 明文落进了调度器日志"
+        assert "sk-test-abcd1234efgh" not in caplog.text, "key 明文落进了调度器日志"  # public-tree-scan: ignore-line(api_key) 合成值
 
     def test_vendored_patch_untouched_after_overrides(self, data_dir, tmp_path):
         """A7（①.5）：vendored 原件 sha256 不变量——「模板+运行时替换」最容易被
@@ -711,7 +711,7 @@ class TestSchedulerInjection:
         result = rt.wait(task_id, timeout=30.0)
         assert result["status"] == "succeeded", result.get("error")
         probe = json.loads((run_dir / "probe.json").read_text())
-        assert probe["key"] == "sk-test-abcd1234efgh", "在途 run 被配置删除影响（非逐 run 物化）"
+        assert probe["key"] == "sk-test-abcd1234efgh", "在途 run 被配置删除影响（非逐 run 物化）"  # public-tree-scan: ignore-line(api_key) 合成值
 
     def test_patch_swap_applied(self, data_dir, tmp_path):
         save_llm_runtime(AgentLlmConfig(
