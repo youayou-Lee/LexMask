@@ -11,6 +11,9 @@ export const MAX_CASE_FILES = 50;
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
+/** 清单条目键（去重/移除共用同一格式，双写必漂移——门⑥ M-4 单一来源）。 */
+const fileKey = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
+
 interface StepUploadProps {
   onUploaded: (taskId: string) => void;
   /** Issue#414：多文件上传（一案）——由页面层建 job 并进入案级审阅。 */
@@ -26,6 +29,17 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
   const t = useT();
   // file 留在组件态以便带密码重传；密码只存这里，不打日志、不进任何全局状态
   const [file, setFile] = useState<File | null>(null);
+  // Issue#417：多文件待传清单——先收集（可追加/移除），点「开始识别」才建案；
+  // 用户可能一次没传完，拖入即开跑没有余地（#414 的「拖入即开跑」用户反馈推翻）
+  const [staged, setStaged] = useState<File[]>([]);
+  // Issue#417：react-dropzone 的 onDrop 是异步回调——连续两次 drop 会读到同一个
+  // 过期 state 闭包（第二次 setStaged 覆盖第一次，静默丢文件）。ref 镜像保证
+  // 「读-改-写」原子；UI 渲染仍以 state 为准。
+  const stagedRef = useRef<File[]>([]);
+  const setStagedBoth = useCallback((next: File[]) => {
+    stagedRef.current = next;
+    setStaged(next);
+  }, []);
   const [needPassword, setNeedPassword] = useState(false);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -80,37 +94,67 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
     [busy, onUploaded, t],
   );
 
+  const startCase = useCallback(() => {
+    // Issue#417：显式开始——job 创建/上传/submit 全在页面层（onCaseFiles 契约不变），
+    // 这里只管「点了才开始」；失败保留清单供重试（清了就得重新选文件，反人类）
+    if (busy || !onCaseFiles || staged.length === 0) return;
+    setBusy(true);
+    setIssue(null);
+    Promise.resolve(onCaseFiles(staged))
+      .catch((exc) => {
+        if (mountedRef.current) {
+          setIssue(exc instanceof Error && exc.message ? exc.message : t('agentMd.uploadFailed'));
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusy(false);
+      });
+  }, [busy, onCaseFiles, staged, t]);
+
+  const removeStaged = useCallback((key: string) => {
+    setStagedBoth(stagedRef.current.filter((f) => fileKey(f) !== key));
+  }, [setStagedBoth]);
+
   const onDrop = useCallback(
     (accepted: File[]) => {
       if (accepted.length === 0) return;
       if (busy) return; // 提交中拖拽位已置灰（dropzone disabled），回调侧再兜一道
-      if (accepted.length > 1) {
-        // Issue#414：多文件 = 一案 → 页面层建 agent_batch job（复用案级归一）
-        if (!onCaseFiles) {
-          setIssue(t('agentMd.rejectMultiple'));
-          return;
-        }
-        // I1：整段 busy（dropzone disabled），防单文件投递混入/重复拖入被静默吞
-        setBusy(true);
-        setIssue(null);
-        Promise.resolve(onCaseFiles(accepted))
-          .catch((exc) => {
-            if (mountedRef.current) {
-              setIssue(exc instanceof Error ? exc.message : t('agentMd.uploadFailed'));
-            }
-          })
-          .finally(() => {
-            if (mountedRef.current) setBusy(false);
-          });
+      if (accepted.length === 1 && stagedRef.current.length === 0) {
+        // 单文件且清单为空：原单卷动线不变（简单路径不多一步）；清单判读走 ref
+        // （state 闭包在异步 onDrop 里可能过期，会把「该入清单」误判成「单卷直传」）
+        const picked = accepted[0];
+        setFile(picked);
+        setNeedPassword(false);
+        setPassword('');
+        void upload(picked);
         return;
       }
-      const picked = accepted[0];
-      setFile(picked);
-      setNeedPassword(false);
-      setPassword('');
-      void upload(picked);
+      if (!onCaseFiles) {
+        setIssue(t('agentMd.rejectMultiple'));
+        return;
+      }
+      // Issue#417：入待传清单——去重（同名同大小同修改时间）、上限 50 显式提示；
+      // 读 ref 镜像（异步 onDrop 的 state 闭包可能过期），写 state+ref 双份
+      const current = stagedRef.current;
+      const seen = new Set(current.map(fileKey));
+      const next = [...current];
+      let truncated = false;
+      for (const f of accepted) {
+        const k = fileKey(f);
+        if (seen.has(k)) continue;
+        if (next.length >= MAX_CASE_FILES) {
+          // 门⑥ M-2：先去重再查帽——truncated 只在「新文件被帽挡下」时为真，
+          // 满 50 时重拖纯重复不再误报「超出部分未加入」
+          truncated = true;
+          continue;
+        }
+        seen.add(k);
+        next.push(f);
+      }
+      setStagedBoth(next);
+      setIssue(truncated ? t('agentMd.caseCapReached') : null);
     },
-    [busy, upload, onCaseFiles, t],
+    [busy, upload, onCaseFiles, setStagedBoth, t],
   );
 
   const onDropRejected = useCallback(
@@ -133,7 +177,8 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
     onDrop,
     onDropRejected,
     accept: { 'application/pdf': ['.pdf'] },
-    maxFiles: MAX_CASE_FILES,  // Issue#414：一案上限 50 份（单文件仍走单动线）
+    // Issue#417：不设 dropzone maxFiles——超限会整批拒收（accepted=0），
+    // 上限由清单逻辑自管（caseCapReached 显式提示，收满 50 收余退回）
     multiple: true,
     disabled: busy,
   });
@@ -184,6 +229,46 @@ export function StepUpload({ onUploaded, onCaseFiles }: StepUploadProps) {
         <p className="text-base font-semibold tracking-[-0.02em]">{t('agentMd.dropHere')}</p>
         <p className="text-sm text-muted-foreground">{t('agentMd.pdfOnly')}</p>
       </div>
+
+      {staged.length > 0 && (
+        <div className="rounded-2xl border border-border bg-card p-4" data-testid="agent-md-case-staged">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-medium text-foreground" data-testid="agent-md-case-staged-count">
+              {t('agentMd.caseStagedCount').replace('{n}', String(staged.length))}
+            </p>
+            <Button size="sm" onClick={startCase} disabled={busy} data-testid="agent-md-case-start">
+              {t('agentMd.caseStart').replace('{n}', String(staged.length))}
+            </Button>
+          </div>
+          <ul className="mt-3 flex flex-col gap-1">
+            {staged.map((f) => {
+              const k = fileKey(f);
+              return (
+                <li
+                  key={k}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-1.5 text-sm"
+                  data-testid="agent-md-case-staged-item"
+                >
+                  <span className="truncate text-foreground" title={f.name}>{f.name}</span>
+                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                    <span>{formatMb(f.size)}</span>
+                    <button
+                      type="button"
+                      className="rounded px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label={`${t('agentMd.caseRemove')}：${f.name}`}
+                      disabled={busy}
+                      data-testid="agent-md-case-staged-remove"
+                      onClick={() => removeStaged(k)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {busy && progress && (
         <div

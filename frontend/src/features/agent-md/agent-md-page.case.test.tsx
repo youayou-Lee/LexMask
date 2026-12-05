@@ -86,6 +86,9 @@ describe('AgentMd 多文件一案动线（#414）', () => {
 
     const { input } = renderPage();
     fireEvent.change(input, { target: { files: [makeFile('起诉状.pdf'), makeFile('举证材料.pdf')] } });
+    // Issue#417：先入待传清单，点「开始识别」才建案
+    await waitFor(() => expect(screen.getByTestId('agent-md-case-start')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('agent-md-case-start'));
 
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
     expect(createJob.mock.calls[0][0]).toMatchObject({ job_type: 'agent_batch' });
@@ -107,13 +110,14 @@ describe('AgentMd 多文件一案动线（#414）', () => {
 
     const { input } = renderPage();
     fireEvent.change(input, { target: { files: [makeFile('A.pdf'), makeFile('B.pdf')] } });
+    // Issue#417：先入待传清单，点「开始识别」才建案
+    await waitFor(() => expect(screen.getByTestId('agent-md-case-start')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('agent-md-case-start'));
 
     await waitFor(() => expect(deleteJob).toHaveBeenCalledWith('job-case-1'));
-    await waitFor(() => {
-      const banner = screen.getByText(/B\.pdf/);
-      expect(banner.textContent).toContain('B.pdf');
-      expect(banner.textContent).toContain('已清理本次上传');
-    });
+    // #417：失败后待传清单保留（B.pdf 同时在清单与页面横幅）——用横幅唯一短语定位
+    const banner = await screen.findByText(/已清理本次上传/);
+    expect(banner.textContent).toContain('B.pdf');
     expect(submitJob).not.toHaveBeenCalled();
   });
 
@@ -125,6 +129,9 @@ describe('AgentMd 多文件一案动线（#414）', () => {
 
     const { input } = renderPage();
     fireEvent.change(input, { target: { files: [makeFile('A.pdf'), makeFile('B.pdf')] } });
+    // Issue#417：先入待传清单，点「开始识别」才建案
+    await waitFor(() => expect(screen.getByTestId('agent-md-case-start')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('agent-md-case-start'));
 
     await waitFor(() => expect(deleteJob).toHaveBeenCalledWith('job-case-1'));
     expect(screen.queryByTestId('agent-md-step-case-review')).toBeNull();
